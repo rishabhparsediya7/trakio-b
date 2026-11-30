@@ -71,16 +71,27 @@ export const login = async (req: Request, res: Response) => {
 }
 
 export const verifyOTP = async (req: Request, res: Response) => {
-  const { email, otp } = req.body
+  const { email, otp, signupToken } = req.body
   if (!email || !otp) {
     return res.status(400).json({ error: "Email and OTP are required" })
   }
-  const response = await AuthService.verifyOTP(email, otp)
+  const response = await AuthService.verifyOTP(email, otp, signupToken)
   if (response.success) {
     res.status(200).json(response)
   } else {
     res.status(400).json(response)
   }
+}
+
+export const resendOTP = async (req: Request, res: Response) => {
+  const { email, signupToken } = req.body
+  if (!email || !signupToken) {
+    return res
+      .status(400)
+      .json({ success: false, message: "Please sign up again" })
+  }
+  const response = await AuthService.resendSignupCode(email, signupToken)
+  res.status(response.success ? 200 : 400).json(response)
 }
 
 export const sendOTP = async (req: Request, res: Response) => {

@@ -2,6 +2,7 @@ import express from "express"
 import {
   login,
   sendOTP,
+  resendOTP,
   signinWithGoogle,
   signup,
   verifyOTP,
@@ -21,11 +22,13 @@ const FIFTEEN_MINUTES = 15 * 60 * 1000
 const otpGuessLimit = limitByEmail(8, FIFTEEN_MINUTES)
 const otpSendLimit = limitByEmail(5, FIFTEEN_MINUTES)
 
-authRouter.post("/signup", signup)
+authRouter.post("/signup", otpSendLimit, signup)
 
 authRouter.post("/login", login)
 
 authRouter.post("/verify-otp", otpGuessLimit, verifyOTP)
+
+authRouter.post("/resend-otp", otpSendLimit, resendOTP)
 
 authRouter.post("/send-otp", otpSendLimit, sendOTP)
 

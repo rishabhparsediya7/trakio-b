@@ -21,3 +21,31 @@ export const verifyAccessToken = (token: string): string => {
   }
   return decoded.userId
 }
+
+const SIGNUP_PURPOSE = "signup"
+
+/** Details held by the person signing up until they prove they own the email. */
+export interface PendingSignup {
+  email: string
+  firstName: string
+  lastName: string
+  passwordHash: string
+}
+
+// Carries no userId, so it can never pass as an access token.
+export const signSignupToken = (signup: PendingSignup) =>
+  jwt.sign({ ...signup, purpose: SIGNUP_PURPOSE }, JWT_SECRET, {
+    expiresIn: "1h",
+  })
+
+/** Returns null if the token is invalid, expired or not a signup token. */
+export const verifySignupToken = (token: unknown): PendingSignup | null => {
+  try {
+    const decoded = jwt.verify(String(token ?? ""), JWT_SECRET) as any
+    if (decoded?.purpose !== SIGNUP_PURPOSE) return null
+    const { email, firstName, lastName, passwordHash } = decoded
+    return { email, firstName, lastName, passwordHash }
+  } catch {
+    return null
+  }
+}
