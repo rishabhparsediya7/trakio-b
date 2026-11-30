@@ -37,7 +37,6 @@ export const signinWithGoogle = async (req: Request, res: Response) => {
 export const signup = async (req: Request, res: Response) => {
   const { email, firstName, lastName, password } = req.body
   if (!email || !firstName || !lastName || !password) {
-    console.log(email, firstName, lastName, password)
     return res
       .status(400)
       .json({ error: "Inputs are required - Email / First Name / Last Name" })
