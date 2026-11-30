@@ -350,7 +350,10 @@ class AuthService {
       const userPasswordHash = result[0].passwordHash
       const isLoginProviderEmail = result[0].provider === "email"
 
-      if (isLoginProviderEmail && currentPassword) {
+      if (isLoginProviderEmail) {
+        if (!currentPassword) {
+          return { success: false, message: "Current password is required" }
+        }
         const isPasswordValid = await bcrypt.compare(
           currentPassword,
           userPasswordHash
