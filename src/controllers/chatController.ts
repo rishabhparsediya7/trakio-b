@@ -13,7 +13,8 @@ import { sendPushNotification } from "../firebaseAdmin"
 import MediaService from "../services/mediaService"
 
 export const uploadKeys = async (req: Request, res: Response) => {
-  const { userId, publicKey, privateKey, force } = req.body
+  const userId = req.userId
+  const { publicKey, privateKey, force } = req.body
   try {
     // Check if keys already exist
     if (!force) {
@@ -70,6 +71,12 @@ export const getUserKeys = async (req: Request, res: Response) => {
     if (result.length === 0)
       return res.status(404).json({ error: "Key not found" })
 
+    // Other people only ever need the public key. The encrypted private key and
+    // passphrase are the owner's backup and must not leave their account.
+    if (userId !== req.userId) {
+      return res.status(200).send({ publicKey: result[0].publicKey })
+    }
+
     res.status(200).send({
       publicKey: result[0].publicKey,
       encryptedPrivateKey: result[0].encryptedPrivateKey,
@@ -83,7 +90,8 @@ export const getUserKeys = async (req: Request, res: Response) => {
 }
 
 export const sendMessage = async (req: Request, res: Response) => {
-  const { senderId, receiverId, message, nonce } = req.body
+  const senderId = req.userId
+  const { receiverId, message, nonce } = req.body
   try {
     await db.insert(messages).values({
       senderId,
@@ -98,9 +106,10 @@ export const sendMessage = async (req: Request, res: Response) => {
 }
 
 export const getHistory = async (req: Request, res: Response) => {
-  const { userId, withUser, limit, before } = req.query
-  if (!userId || !withUser) {
-    return res.status(400).json({ error: "User ID and With User are required" })
+  const userId = req.userId
+  const { withUser, limit, before } = req.query
+  if (!withUser) {
+    return res.status(400).json({ error: "With User is required" })
   }
 
   const messageLimit = Math.min(Number(limit) || 50, 100)
@@ -109,12 +118,12 @@ export const getHistory = async (req: Request, res: Response) => {
     const whereClause = and(
       or(
         and(
-          eq(messages.senderId, userId as string),
+          eq(messages.senderId, userId),
           eq(messages.receiverId, withUser as string)
         ),
         and(
           eq(messages.senderId, withUser as string),
-          eq(messages.receiverId, userId as string)
+          eq(messages.receiverId, userId)
         )
       ),
       before ? sql`${messages.sentAt} < ${before}` : undefined
@@ -140,7 +149,7 @@ export const getHistory = async (req: Request, res: Response) => {
 
 export const getFriends = async (req: Request, res: Response) => {
   try {
-    const { userId } = req.params
+    const userId = req.userId
 
     const result = await db.execute(sql`
           SELECT
@@ -190,7 +199,8 @@ export const getFriends = async (req: Request, res: Response) => {
 }
 
 export const uploadPassphrase = async (req: Request, res: Response) => {
-  const { userId, cipherText, iv, force } = req.body
+  const userId = req.userId
+  const { cipherText, iv, force } = req.body
   try {
     // Check if passphrase already exists
     if (!force) {
@@ -222,28 +232,6 @@ export const uploadPassphrase = async (req: Request, res: Response) => {
   } catch (err) {
     console.log("🚀 ~ uploadPassphrase ~ err:", err)
     res.status(500).json({ error: "Failed to store passphrase" })
-  }
-}
-
-export const getPassphrase = async (req: Request, res: Response) => {
-  const { userId } = req.params
-  try {
-    const result = await db
-      .select({
-        cipherText: userPassphrases.cipherText,
-        iv: userPassphrases.iv,
-      })
-      .from(userPassphrases)
-      .where(eq(userPassphrases.userId, userId))
-      .limit(1)
-
-    if (result.length === 0)
-      return res.status(404).json({ error: "Passphrase not found" })
-
-    res.status(200).json({ cypherText: result[0].cipherText, iv: result[0].iv })
-  } catch (err) {
-    console.log("🚀 ~ getPassphrase ~ err:", err)
-    res.status(500).json({ error: "Error fetching passphrase" })
   }
 }
 
