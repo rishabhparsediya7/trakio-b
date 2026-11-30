@@ -93,7 +93,7 @@ class UsersService {
         .set({
           firstName,
           lastName,
-          email: data.email,
+          // Email is fixed: changing it would skip email verification.
           phoneNumber: data.phoneNumber,
           updatedAt: new Date().toISOString(),
         })
