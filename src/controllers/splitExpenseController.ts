@@ -59,6 +59,24 @@ export const createSplitExpense = async (req: Request, res: Response) => {
     const createdBy = req.userId
     const participantIds: string[] = participants.map((p: any) => p.userId)
 
+    if (new Set(participantIds).size !== participantIds.length) {
+      return res
+        .status(400)
+        .json({ success: false, message: "A person is listed more than once" })
+    }
+
+    // Compare in paise so decimals can't cause false mismatches.
+    const toPaise = (value: unknown) => Math.round(Number(value) * 100)
+    const shareTotal = participants.reduce(
+      (total: number, p: any) => total + toPaise(p.amountOwed),
+      0
+    )
+    if (shareTotal !== toPaise(totalAmount)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Shares must add up to the total" })
+    }
+
     // Group splits stay inside the group; other splits must involve the creator.
     const allowed = groupId
       ? await areGroupMembers(groupId, [createdBy, paidBy, ...participantIds])
