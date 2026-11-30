@@ -7,7 +7,20 @@ export const signinWithGoogle = async (req: Request, res: Response) => {
   if (!idToken) {
     return res.status(400).json({ error: "ID token is required" })
   }
-  const payload = await verifyGoogleToken(idToken)
+  let payload
+  try {
+    payload = await verifyGoogleToken(idToken)
+  } catch {
+    // Must not escape: an unhandled rejection would stop the server.
+    return res
+      .status(401)
+      .json({ success: false, message: "Invalid Google token" })
+  }
+  if (!payload.email || !payload.email_verified) {
+    return res
+      .status(401)
+      .json({ success: false, message: "Google email is not verified" })
+  }
   const response = await AuthService.findOrCreate(
     payload.email!,
     payload.given_name!,
