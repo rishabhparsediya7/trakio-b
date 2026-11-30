@@ -1,12 +1,11 @@
-import jwt from "jsonwebtoken"
 import bcrypt from "bcrypt"
 import crypto from "crypto"
 import { sendSignupEmail, sendForgotPasswordEmail } from "../utils/sendMail"
 import { db } from "../db/index"
 import { users, otpTransactions, refreshTokens } from "../db/schema"
-import { eq, desc, and } from "drizzle-orm"
+import { eq, desc, and, isNull } from "drizzle-orm"
+import { signAccessToken } from "../utils/jwt"
 
-const JWT_SECRET = (process.env.JWT_SECRET as string) || "secret"
 // Short-lived access token (seconds). Default 15 minutes.
 const ACCESS_TOKEN_EXPIRY_SECONDS = parseInt(
   process.env.JWT_ACCESS_EXPIRY_SECONDS || "900"
@@ -16,6 +15,8 @@ const REFRESH_TOKEN_EXPIRY_DAYS = parseInt(
   process.env.JWT_REFRESH_EXPIRY_DAYS || "30"
 )
 
+const generateOtp = () => crypto.randomInt(100000, 1000000).toString()
+
 const hashToken = (token: string) =>
   crypto.createHash("sha256").update(token).digest("hex")
 
@@ -24,9 +25,7 @@ const hashToken = (token: string) =>
  * The refresh token is stored hashed so a DB leak can't be replayed.
  */
 async function issueTokens(userId: string) {
-  const token = jwt.sign({ userId }, JWT_SECRET, {
-    expiresIn: ACCESS_TOKEN_EXPIRY_SECONDS,
-  })
+  const token = signAccessToken(userId, ACCESS_TOKEN_EXPIRY_SECONDS)
   const refreshToken = crypto.randomBytes(48).toString("hex")
   const expiresAt = new Date(
     Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000
@@ -64,7 +63,7 @@ class AuthService {
         }
       }
 
-      const otp = Math.floor(100000 + Math.random() * 900000).toString()
+      const otp = generateOtp()
       await sendSignupEmail({ email, otp })
 
       let userId: string | undefined
@@ -244,7 +243,7 @@ class AuthService {
 
   async sendOTP(email: string) {
     try {
-      const otp = Math.floor(100000 + Math.random() * 900000).toString()
+      const otp = generateOtp()
 
       const rows = await db.select().from(users).where(eq(users.email, email))
 
@@ -260,6 +259,18 @@ class AuthService {
           parseInt(String(process.env.OTP_EXPIRATION_MINUTES || 10))
       )
 
+      // Only the newest code works.
+      await db
+        .update(otpTransactions)
+        .set({ isUsed: true })
+        .where(
+          and(
+            eq(otpTransactions.email, email),
+            eq(otpTransactions.context, "forgot_password"),
+            eq(otpTransactions.isUsed, false)
+          )
+        )
+
       await db.insert(otpTransactions).values({
         email,
         otp,
@@ -272,7 +283,6 @@ class AuthService {
         success: true,
         email: user.email,
         message: "OTP sent successfully",
-        otp,
         otpExpiration: expiresAt,
       }
     } catch (error) {
@@ -303,6 +313,12 @@ class AuthService {
       const otpRecord = otpQuery[0]
       if (new Date() > new Date(otpRecord.expiresAt)) {
         return { success: false, message: "OTP expired" }
+      }
+
+      // A reset code only lets the user continue to the reset step: it is
+      // consumed there, and it must never sign anyone in.
+      if (otpRecord.context === "forgot_password") {
+        return { success: true, message: "OTP verified" }
       }
 
       await db
@@ -418,6 +434,17 @@ class AuthService {
       if (result.length === 0) {
         return { success: false, message: "User not found" }
       }
+
+      // End every existing session: a reset may be recovering a stolen account.
+      await db
+        .update(refreshTokens)
+        .set({ revokedAt: new Date().toISOString() })
+        .where(
+          and(
+            eq(refreshTokens.userId, result[0].id),
+            isNull(refreshTokens.revokedAt)
+          )
+        )
 
       return { success: true, message: "Password reset successfully" }
     } catch (error) {
