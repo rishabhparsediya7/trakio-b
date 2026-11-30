@@ -1,6 +1,7 @@
 import { db } from "../db"
 import { groupMessages, users } from "../db/schema"
 import { eq, desc } from "drizzle-orm"
+import { isGroupMember } from "../utils/access"
 
 interface SendGroupMessageParams {
   groupId: string
@@ -23,6 +24,10 @@ class GroupChatService {
         messageType = "text",
         metadata,
       } = params
+
+      if (!(await isGroupMember(groupId, senderId))) {
+        return { success: false, statusCode: 403, message: "Not allowed" }
+      }
 
       // Premium check for text messages
       if (messageType === "text") {

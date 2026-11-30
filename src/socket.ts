@@ -5,12 +5,13 @@ import { userKeys, messages, users, groupMembers } from "./db/schema"
 import { eq } from "drizzle-orm"
 import { sendPushNotification } from "./firebaseAdmin"
 import GroupChatService from "./services/groupChatService"
+import { isGroupMember, isUuid } from "./utils/access"
+import { verifyAccessToken } from "./utils/jwt"
 
 let io: Server
 export const onlineUsers = new Map<string, string>()
 
 interface MessagePayload {
-  senderId: string
   receiverId: string
   message: string
   nonce: string
@@ -23,13 +24,31 @@ export function initSocket(server: any) {
     },
   })
 
+  // The access token decides who a socket belongs to. Ids sent by the client in
+  // later events are never trusted.
+  io.use((socket, next) => {
+    try {
+      socket.data.userId = verifyAccessToken(
+        String(socket.handshake.auth?.token ?? "")
+      )
+      next()
+    } catch (err) {
+      next(
+        new Error(
+          (err as Error).name === "TokenExpiredError"
+            ? "TOKEN_EXPIRED"
+            : "UNAUTHORIZED"
+        )
+      )
+    }
+  })
+
   io.on("connection", (socket: Socket) => {
-    console.log("✅ Socket connected:", socket.id)
+    const userId: string = socket.data.userId
+    onlineUsers.set(userId, socket.id)
+    console.log(`👤 User ${userId} is online with socket ${socket.id}`)
 
-    socket.on("register", async (userId: string) => {
-      onlineUsers.set(userId, socket.id)
-      console.log(`👤 User ${userId} is online with socket ${socket.id}`)
-
+    const joinGroups = async () => {
       // Auto-join all group rooms the user belongs to
       try {
         const userGroups = await db
@@ -48,11 +67,15 @@ export function initSocket(server: any) {
       } catch (err) {
         console.error("Failed to auto-join group rooms:", err)
       }
-    })
+    }
+    joinGroups()
 
     socket.on(
       "send-message",
-      async ({ senderId, receiverId, message, nonce }: MessagePayload) => {
+      async (payload: MessagePayload) => {
+        const senderId = userId
+        const { receiverId, message, nonce } = payload ?? {}
+        if (!isUuid(receiverId) || !message || !nonce) return
         console.log(`📨 Encrypted message from ${senderId} to ${receiverId}`)
 
         try {
@@ -133,7 +156,8 @@ export function initSocket(server: any) {
     // Group Room Management
     // ======================================
 
-    socket.on("join-group", (groupId: string) => {
+    socket.on("join-group", async (groupId: string) => {
+      if (!(await isGroupMember(groupId, userId))) return
       socket.join(`group:${groupId}`)
       console.log(`🏠 Socket ${socket.id} joined group:${groupId}`)
     })
@@ -149,15 +173,10 @@ export function initSocket(server: any) {
 
     socket.on(
       "send-group-message",
-      async ({
-        groupId,
-        senderId,
-        message,
-      }: {
-        groupId: string
-        senderId: string
-        message: string
-      }) => {
+      async (payload: { groupId: string; message: string }) => {
+        const senderId = userId
+        const { groupId, message } = payload ?? {}
+        if (!isUuid(groupId) || !message) return
         try {
           const result = await GroupChatService.sendGroupMessage({
             groupId,
@@ -196,17 +215,14 @@ export function initSocket(server: any) {
 
     socket.on(
       "send-expense-message",
-      async ({
-        senderId,
-        receiverId,
-        message,
-        metadata,
-      }: {
-        senderId: string
+      async (payload: {
         receiverId: string
         message: string
         metadata: { splitExpenseId: string; amount: number; action: string }
       }) => {
+        const senderId = userId
+        const { receiverId, message, metadata } = payload ?? {}
+        if (!isUuid(receiverId) || !message || !metadata) return
         try {
           // Save to messages DB
           await db.insert(messages).values({
