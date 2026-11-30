@@ -237,24 +237,30 @@ class ExpenseService {
   // Update Expense
   async updateExpense({
     expenseId,
+    userId,
     amount,
     description,
   }: {
     expenseId: string
+    userId: string
     amount: number
     description: string
   }) {
     try {
-      // Update expense
-      await db
+      // Update expense (only the owner's)
+      const updated = await db
         .update(expenses)
         .set({
           amount: String(amount),
           description,
           updatedAt: new Date().toISOString(),
         })
-        .where(eq(expenses.id, expenseId))
+        .where(and(eq(expenses.id, expenseId), eq(expenses.userId, userId)))
+        .returning({ id: expenses.id })
 
+      if (updated.length === 0) {
+        return { success: false, message: "Expense not found" }
+      }
       return { success: true, message: "Expense updated successfully." }
     } catch (error) {
       console.log("🚀 ~ ExpenseService ~ updateExpense ~ error:", error)
@@ -263,10 +269,16 @@ class ExpenseService {
   }
 
   // Delete Expense
-  async deleteExpense(expenseId: string) {
+  async deleteExpense(expenseId: string, userId: string) {
     try {
-      await db.delete(expenses).where(eq(expenses.id, expenseId))
+      const deleted = await db
+        .delete(expenses)
+        .where(and(eq(expenses.id, expenseId), eq(expenses.userId, userId)))
+        .returning({ id: expenses.id })
 
+      if (deleted.length === 0) {
+        return { success: false, message: "Expense not found" }
+      }
       return { success: true, message: "Expense deleted successfully." }
     } catch (error) {
       console.log("🚀 ~ ExpenseService ~ deleteExpense ~ error:", error)
@@ -277,7 +289,7 @@ class ExpenseService {
   // Get Expense Details
   // Note: This method was previously using tables/columns not found in current schema.
   // Refactoring to use the existing 'expenses' schema.
-  async getExpenseDetails(expenseId: string) {
+  async getExpenseDetails(expenseId: string, userId: string) {
     try {
       // Query expense details
       const result = await db
@@ -290,7 +302,7 @@ class ExpenseService {
         })
         .from(expenses)
         .innerJoin(users, eq(expenses.userId, users.id))
-        .where(eq(expenses.id, expenseId))
+        .where(and(eq(expenses.id, expenseId), eq(expenses.userId, userId)))
         .limit(1)
 
       if (result.length === 0) {

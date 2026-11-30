@@ -89,6 +89,7 @@ export const updateExpense = async (req: Request, res: Response) => {
   }
   const response = await ExpenseService.updateExpense({
     expenseId,
+    userId: req.userId,
     amount,
     description,
   })
@@ -102,7 +103,7 @@ export const updateExpense = async (req: Request, res: Response) => {
 // Delete an Expense
 export const deleteExpense = async (req: Request, res: Response) => {
   const { expenseId } = req.params
-  const response = await ExpenseService.deleteExpense(expenseId)
+  const response = await ExpenseService.deleteExpense(expenseId, req.userId)
   if (response.success) {
     res.status(200).json(response)
   } else {
@@ -113,7 +114,10 @@ export const deleteExpense = async (req: Request, res: Response) => {
 // Get Exepense Details
 export const getExpenseDetails = async (req: Request, res: Response) => {
   const { expenseId } = req.params
-  const response = await ExpenseService.getExpenseDetails(expenseId)
+  const response = await ExpenseService.getExpenseDetails(
+    expenseId,
+    req.userId
+  )
   if (response.success) {
     res.status(200).json(response)
   } else {
