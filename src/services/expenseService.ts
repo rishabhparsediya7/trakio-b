@@ -29,6 +29,31 @@ interface AddExpense {
   paymentMethodId?: number
 }
 
+/** Only this month's expenses. Matches the month logic in UsersService. */
+const inMonth = (month: number, year: number) =>
+  and(
+    sql`EXTRACT(MONTH FROM ${expenses.expenseDate}) = ${month}`,
+    sql`EXTRACT(YEAR FROM ${expenses.expenseDate}) = ${year}`
+  )
+
+/** Spending is always added up from the expenses, never stored. */
+const getSpent = async (userId: string, month: number, year: number) => {
+  const [row] = await db
+    .select({ total: sum(expenses.amount) })
+    .from(expenses)
+    .where(and(eq(expenses.userId, userId), inMonth(month, year)))
+  return Number(row?.total || 0)
+}
+
+const withSpending = <T extends { totalIncome: string | null }>(
+  summary: T,
+  spent: number
+) => ({
+  ...summary,
+  amountSpent: spent.toFixed(2),
+  amountSaved: (Number(summary.totalIncome || 0) - spent).toFixed(2),
+})
+
 class ExpenseService {
   // Add Expense
   async addExpense({
@@ -357,14 +382,18 @@ class ExpenseService {
     }
   }
 
-  // Get Expenses by Category
+  // Get this month's expenses by category
   async getExpensByCategory(userId: string) {
     try {
+      const month = dayjs().month() + 1
+      const year = dayjs().year()
       const results = await db.execute(sql`
                 WITH total AS (
                   SELECT COALESCE(SUM("amount"), 0) AS total_amount
                   FROM "expenses"
                   WHERE "userId" = ${userId}
+                    AND EXTRACT(MONTH FROM "expenseDate") = ${month}
+                    AND EXTRACT(YEAR FROM "expenseDate") = ${year}
                 )
                 SELECT 
                     cat."name",
@@ -377,6 +406,8 @@ class ExpenseService {
                 LEFT JOIN "expenses" e 
                     ON cat."id" = e."categoryId" 
                     AND e."userId" = ${userId}
+                    AND EXTRACT(MONTH FROM e."expenseDate") = ${month}
+                    AND EXTRACT(YEAR FROM e."expenseDate") = ${year}
                 CROSS JOIN total t
                 GROUP BY cat."id", cat."name", t.total_amount
                 ORDER BY cat."id" ASC;
@@ -469,38 +500,6 @@ class ExpenseService {
           set: { totalIncome: incomeStr || "0" },
         })
 
-      const summary = await db
-        .select({
-          totalIncome: userFinancialSummary.totalIncome,
-          amountSpent: userFinancialSummary.amountSpent,
-        })
-        .from(userFinancialSummary)
-        .where(
-          and(
-            eq(userFinancialSummary.userId, userId),
-            eq(userFinancialSummary.month, month),
-            eq(userFinancialSummary.year, year)
-          )
-        )
-        .limit(1)
-
-      if (summary.length > 0) {
-        const totalIncome = parseFloat(summary[0].totalIncome || "0")
-        const amountSpent = parseFloat(summary[0].amountSpent || "0")
-        const amountSaved = totalIncome - amountSpent
-
-        await db
-          .update(userFinancialSummary)
-          .set({ amountSaved: String(amountSaved) })
-          .where(
-            and(
-              eq(userFinancialSummary.userId, userId),
-              eq(userFinancialSummary.month, month),
-              eq(userFinancialSummary.year, year)
-            )
-          )
-      }
-
       return {
         success: true,
         message: "Monthly income updated successfully.",
@@ -537,8 +536,6 @@ class ExpenseService {
           year: userFinancialSummary.year,
           budget: userFinancialSummary.budget,
           totalIncome: userFinancialSummary.totalIncome,
-          amountSpent: userFinancialSummary.amountSpent,
-          amountSaved: userFinancialSummary.amountSaved,
         })
         .from(userFinancialSummary)
         .where(
@@ -549,9 +546,11 @@ class ExpenseService {
           )
         )
 
+      const spent = await getSpent(userId, targetMonth, targetYear)
+
       return {
         success: true,
-        data: financeSummary,
+        data: financeSummary.map((summary) => withSpending(summary, spent)),
       }
     } catch (error) {
       console.error("Error in financeService (getUserFinanceSummary):", error)
@@ -570,7 +569,7 @@ class ExpenseService {
       const month = parseInt(dayjs().format("MM"))
       const year = parseInt(dayjs().format("YYYY"))
 
-      const [last5Transactions, financeSummary] = await Promise.all([
+      const [last5Transactions, financeSummary, spent] = await Promise.all([
         db
           .select({
             id: expenses.id,
@@ -594,8 +593,6 @@ class ExpenseService {
           .select({
             budget: userFinancialSummary.budget,
             totalIncome: userFinancialSummary.totalIncome,
-            amountSpent: userFinancialSummary.amountSpent,
-            amountSaved: userFinancialSummary.amountSaved,
           })
           .from(userFinancialSummary)
           .where(
@@ -606,13 +603,17 @@ class ExpenseService {
             )
           )
           .limit(1),
+        getSpent(userId, month, year),
       ])
 
       return {
         success: true,
         data: {
           last5Transactions,
-          financeSummary: financeSummary[0],
+          financeSummary: withSpending(
+            financeSummary[0] ?? { budget: null, totalIncome: "0" },
+            spent
+          ),
         },
       }
     } catch (error) {
