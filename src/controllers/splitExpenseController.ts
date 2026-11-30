@@ -5,6 +5,11 @@ import ActivityService from "../services/activityService"
 import GroupChatService from "../services/groupChatService"
 import { sendPushNotification } from "../firebaseAdmin"
 import { getIO } from "../socket"
+import {
+  areGroupMembers,
+  canViewSplitExpense,
+  isGroupMember,
+} from "../utils/access"
 
 // Validation middleware
 export const createSplitExpenseValidation = [
@@ -52,6 +57,15 @@ export const createSplitExpense = async (req: Request, res: Response) => {
       splitType,
     } = req.body
     const createdBy = req.userId
+    const participantIds: string[] = participants.map((p: any) => p.userId)
+
+    // Group splits stay inside the group; other splits must involve the creator.
+    const allowed = groupId
+      ? await areGroupMembers(groupId, [createdBy, paidBy, ...participantIds])
+      : paidBy === createdBy || participantIds.includes(createdBy)
+    if (!allowed) {
+      return res.status(403).json({ success: false, message: "Not allowed" })
+    }
 
     const result = await SplitExpenseService.createSplitExpense({
       createdBy,
@@ -168,6 +182,11 @@ export const getSplitExpenses = async (req: Request, res: Response) => {
 export const getSplitExpenseDetails = async (req: Request, res: Response) => {
   try {
     const { id } = req.params
+    if (!(await canViewSplitExpense(id, req.userId))) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Split expense not found" })
+    }
     const result = await SplitExpenseService.getSplitExpenseDetails(id)
 
     if (result.success) {
@@ -229,7 +248,13 @@ export const settleUp = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, errors: errors.array() })
     }
 
-    const { splitExpenseId, payerId, payeeId, amount, note } = req.body
+    const { splitExpenseId, payerId, payeeId, note } = req.body
+    const amount = Number(req.body.amount)
+
+    // Only the two people in a payment may record it.
+    if (req.userId !== payerId && req.userId !== payeeId) {
+      return res.status(403).json({ success: false, message: "Not allowed" })
+    }
     const result = await SplitExpenseService.settleUp({
       splitExpenseId,
       payerId,
@@ -299,6 +324,11 @@ export const deleteSplitExpense = async (req: Request, res: Response) => {
     const userId = req.userId
 
     // Get expense details before deleting for activity logging
+    if (!(await canViewSplitExpense(id, userId))) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Split expense not found" })
+    }
     const details = await SplitExpenseService.getSplitExpenseDetails(id)
 
     const result = await SplitExpenseService.deleteSplitExpense(id, userId)
@@ -379,6 +409,9 @@ export const deleteSplitExpense = async (req: Request, res: Response) => {
 export const getGroupExpenses = async (req: Request, res: Response) => {
   try {
     const { groupId } = req.params
+    if (!(await isGroupMember(groupId, req.userId))) {
+      return res.status(403).json({ success: false, message: "Not allowed" })
+    }
     const result = await SplitExpenseService.getSplitExpenses(
       req.userId,
       groupId

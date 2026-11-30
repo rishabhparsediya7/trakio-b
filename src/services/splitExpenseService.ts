@@ -453,6 +453,32 @@ class SplitExpenseService {
     note,
   }: SettleUpParams) {
     try {
+      // The payee must be whoever paid the bill, and the payer must still owe.
+      const [owed] = await db
+        .select({
+          paidBy: splitExpenses.paidBy,
+          amountOwed: splitExpenseParticipants.amountOwed,
+          amountPaid: splitExpenseParticipants.amountPaid,
+        })
+        .from(splitExpenseParticipants)
+        .innerJoin(
+          splitExpenses,
+          eq(splitExpenses.id, splitExpenseParticipants.splitExpenseId)
+        )
+        .where(
+          and(
+            eq(splitExpenseParticipants.splitExpenseId, splitExpenseId),
+            eq(splitExpenseParticipants.userId, payerId)
+          )
+        )
+      if (!owed || owed.paidBy !== payeeId || payerId === payeeId) {
+        return { success: false, message: "This payment doesn't match the split" }
+      }
+      const remaining = Number(owed.amountOwed) - Number(owed.amountPaid)
+      if (amount > remaining + 0.005) {
+        return { success: false, message: "Amount is more than what is owed" }
+      }
+
       // Record the settlement
       await db.insert(settlements).values({
         splitExpenseId,
