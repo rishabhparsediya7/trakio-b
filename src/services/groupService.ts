@@ -7,7 +7,7 @@ import {
   splitExpenses,
   activityLogs,
 } from "../db/schema"
-import { eq, and, inArray, sql, desc } from "drizzle-orm"
+import { eq, and, inArray, sql, desc, count } from "drizzle-orm"
 
 class GroupService {
   /**
@@ -38,13 +38,12 @@ class GroupService {
           createdByUser: groups.createdByUser,
           createdAt: groups.createdAt,
           updatedAt: groups.updatedAt,
-          memberCount: sql<number>`(
-            SELECT COUNT(*)::int FROM "groupMembers" 
-            WHERE "groupId" = ${groups.id}
-          )`,
+          memberCount: count(groupMembers.id),
         })
         .from(groups)
+        .leftJoin(groupMembers, eq(groupMembers.groupId, groups.id))
         .where(inArray(groups.id, groupIds))
+        .groupBy(groups.id)
 
       // Get balance summary per group for this user
       const enrichedGroups = await Promise.all(
