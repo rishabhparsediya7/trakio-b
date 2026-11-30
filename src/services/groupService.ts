@@ -298,6 +298,16 @@ class GroupService {
    */
   async deleteGroup(groupId: string) {
     try {
+      // Deleting removes the group's expenses, which would leave anything still
+      // owed in people's balances with nothing behind it.
+      const balances = netByPair(await getOutstanding([groupId]))
+      if ([...balances.values()].some((paise) => paise !== 0)) {
+        return {
+          success: false,
+          message: "Settle all balances before deleting this group.",
+        }
+      }
+
       // Delete members first (cascade should handle this, but explicit is better)
       await db.delete(groupMembers).where(eq(groupMembers.groupId, groupId))
 
