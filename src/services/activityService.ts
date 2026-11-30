@@ -216,12 +216,20 @@ class ActivityService {
   /**
    * Mark an activity as read
    */
-  async markAsRead(activityId: string) {
+  async markAsRead(activityId: string, userId: string) {
     try {
       await db
         .update(activityLogs)
         .set({ isRead: true })
-        .where(eq(activityLogs.id, activityId))
+        .where(
+          and(
+            eq(activityLogs.id, activityId),
+            or(
+              eq(activityLogs.userId, userId),
+              eq(activityLogs.targetUserId, userId)
+            )
+          )
+        )
 
       return { success: true, message: "Activity marked as read" }
     } catch (error) {
