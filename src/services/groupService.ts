@@ -3,11 +3,71 @@ import {
   groups,
   groupMembers,
   users,
-  groupBalances,
   splitExpenses,
+  splitExpenseParticipants,
   activityLogs,
 } from "../db/schema"
-import { eq, and, inArray, sql, desc, count } from "drizzle-orm"
+import { eq, and, inArray, sql, desc, ne, count } from "drizzle-orm"
+
+/** What is still owed in these groups, one row per group, payer and debtor. */
+const getOutstanding = (groupIds: string[]) =>
+  db
+    .select({
+      groupId: splitExpenses.groupId,
+      payerId: splitExpenses.paidBy,
+      debtorId: splitExpenseParticipants.userId,
+      amount: sql<string>`SUM(${splitExpenseParticipants.amountOwed} - ${splitExpenseParticipants.amountPaid})`,
+    })
+    .from(splitExpenseParticipants)
+    .innerJoin(
+      splitExpenses,
+      eq(splitExpenses.id, splitExpenseParticipants.splitExpenseId)
+    )
+    .where(
+      and(
+        inArray(splitExpenses.groupId, groupIds),
+        ne(splitExpenseParticipants.userId, splitExpenses.paidBy)
+      )
+    )
+    .groupBy(
+      splitExpenses.groupId,
+      splitExpenses.paidBy,
+      splitExpenseParticipants.userId
+    )
+
+type Outstanding = Awaited<ReturnType<typeof getOutstanding>>
+
+/**
+ * Net balance per pair of people, in paise to avoid rounding drift. The key is
+ * the two ids sorted; positive means the second person owes the first.
+ */
+const netByPair = (rows: Outstanding) => {
+  const pairs = new Map<string, number>()
+  for (const { payerId, debtorId, amount } of rows) {
+    const key = [payerId, debtorId].sort().join("|")
+    const sign = key.startsWith(payerId) ? 1 : -1
+    const paise = Math.round(Number(amount) * 100)
+    pairs.set(key, (pairs.get(key) || 0) + sign * paise)
+  }
+  return pairs
+}
+
+const summarise = (rows: Outstanding, userId: string) => {
+  let owed = 0
+  let owing = 0
+  for (const [key, paise] of netByPair(rows)) {
+    const [first, second] = key.split("|")
+    if (first !== userId && second !== userId) continue
+    const balance = first === userId ? paise : -paise
+    if (balance > 0) owed += balance
+    else owing -= balance
+  }
+  return {
+    youAreOwed: owed / 100,
+    youOwe: owing / 100,
+    net: (owed - owing) / 100,
+  }
+}
 
 class GroupService {
   /**
@@ -45,42 +105,15 @@ class GroupService {
         .where(inArray(groups.id, groupIds))
         .groupBy(groups.id)
 
-      // Get balance summary per group for this user
-      const enrichedGroups = await Promise.all(
-        groupsList.map(async (group) => {
-          const balances = await db
-            .select({
-              balance: groupBalances.balance,
-              friendId: groupBalances.friendId,
-            })
-            .from(groupBalances)
-            .where(
-              and(
-                eq(groupBalances.groupId, group.id),
-                eq(groupBalances.userId, userId)
-              )
-            )
-
-          const totalOwed = balances.reduce((sum, b) => {
-            const bal = parseFloat(b.balance)
-            return bal > 0 ? sum + bal : sum
-          }, 0)
-
-          const totalOwing = balances.reduce((sum, b) => {
-            const bal = parseFloat(b.balance)
-            return bal < 0 ? sum + Math.abs(bal) : sum
-          }, 0)
-
-          return {
-            ...group,
-            balanceSummary: {
-              youAreOwed: totalOwed,
-              youOwe: totalOwing,
-              net: totalOwed - totalOwing,
-            },
-          }
-        })
-      )
+      // Balances come from the expenses themselves, so they can't go stale.
+      const outstanding = await getOutstanding(groupIds)
+      const enrichedGroups = groupsList.map((group) => ({
+        ...group,
+        balanceSummary: summarise(
+          outstanding.filter((row) => row.groupId === group.id),
+          userId
+        ),
+      }))
 
       return {
         success: true,
