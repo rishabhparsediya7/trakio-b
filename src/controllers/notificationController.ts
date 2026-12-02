@@ -1,7 +1,7 @@
 import { Request, Response } from "express"
 import { db } from "../db"
 import { deviceTokens, notifications } from "../db/schema"
-import { eq, and, desc, sql, count } from "drizzle-orm"
+import { eq, and, desc, count } from "drizzle-orm"
 
 export const registerToken = async (req: Request, res: Response) => {
   const userId = req.userId
@@ -57,7 +57,6 @@ export const unregisterToken = async (req: Request, res: Response) => {
 }
 
 export const getNotifications = async (req: Request, res: Response) => {
-  // Always the caller's own inbox, whatever id is in the URL.
   const userId = req.userId
   const { limit = "20", offset = "0" } = req.query
 
