@@ -3,6 +3,7 @@ import pug from "pug"
 import { convert } from "html-to-text"
 import { fileURLToPath } from "url"
 import path from "path"
+import { escapeHtml } from "./text"
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -78,7 +79,31 @@ export const sendForgotPasswordEmail = async ({
   })
 }
 
-export const sendSplitInviteEmail = async ({
+/** A short message with one button. All values are user text, so escape them. */
+const sendNoteEmail = async (mail: {
+  email: string
+  subject: string
+  heading: string
+  lines: string[]
+  appUrl: string
+}) => {
+  const html = `
+    <div style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; max-width: 480px; margin: 0 auto; color: #16141F;">
+      <h2 style="color:#2438E0;">${escapeHtml(mail.heading)}</h2>
+      ${mail.lines.map((line) => `<p style="font-size:16px;">${escapeHtml(line)}</p>`).join("")}
+      <a href="${escapeHtml(mail.appUrl)}" style="display:inline-block; margin-top:12px; background:#2438E0; color:#fff; padding:12px 20px; border-radius:10px; text-decoration:none; font-weight:600;">Open Trakio</a>
+      <p style="font-size:12px; color:#5A5668; margin-top:24px;">If you didn't expect this, you can ignore this email.</p>
+    </div>`
+  return createTransporter().sendMail({
+    from: `Trakio <${process.env.TRANSPORT_EMAIL}>`,
+    to: mail.email,
+    subject: mail.subject,
+    text: convert(html),
+    html,
+  })
+}
+
+export const sendSplitInviteEmail = ({
   email,
   inviterName,
   description,
@@ -88,37 +113,33 @@ export const sendSplitInviteEmail = async ({
   inviterName: string
   description: string
   appUrl: string
-}) => {
-  const transporter = createTransporter()
-  const html = `
-    <div style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; max-width: 480px; margin: 0 auto; color: #111;">
-      <h2 style="color:#4F46E5;">${inviterName} added you to a shared expense on Trakio</h2>
-      <p style="font-size:16px;">"${description}"</p>
-      <p style="font-size:15px; color:#444;">Trakio is where friends split bills and settle up. Download the app to see what you owe and settle when you're ready.</p>
-      <a href="${appUrl}" style="display:inline-block; margin-top:12px; background:#6366F1; color:#fff; padding:12px 20px; border-radius:10px; text-decoration:none; font-weight:600;">Open Trakio</a>
-      <p style="font-size:12px; color:#999; margin-top:24px;">If you didn't expect this, you can ignore this email.</p>
-    </div>`
-  return transporter.sendMail({
-    from: `Trakio <${process.env.TRANSPORT_EMAIL}>`,
-    to: email,
+}) =>
+  sendNoteEmail({
+    email,
+    appUrl,
     subject: `${inviterName} added you to a split on Trakio`,
-    text: convert(html),
-    html,
+    heading: `${inviterName} added you to a shared expense on Trakio`,
+    lines: [
+      `"${description}"`,
+      "Trakio is where friends split bills and settle up. Download the app to see what you owe and settle when you're ready.",
+    ],
   })
-}
 
-export const sendVerificationEmail = async ({
+export const sendReminderEmail = ({
   email,
-  verificationCode,
+  fromName,
+  amount,
+  appUrl,
 }: {
   email: string
-  verificationCode: string
-}) => {
-  const verificationUrl = `${process.env.BACKEND_URL}/api/auth/verifyemail/${verificationCode}`
-  return sendTemplateEmail({
+  fromName: string
+  amount: string
+  appUrl: string
+}) =>
+  sendNoteEmail({
     email,
-    subject: "Email Verification",
-    templateName: "verificationCode.pug",
-    data: { verificationUrl },
+    appUrl,
+    subject: `Reminder: you owe ${fromName} ${amount}`,
+    heading: `You owe ${fromName} ${amount}`,
+    lines: ["Open Trakio to see the details and settle up."],
   })
-}
