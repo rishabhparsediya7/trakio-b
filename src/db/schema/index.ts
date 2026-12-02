@@ -12,6 +12,7 @@ import {
   integer,
   check,
   smallint,
+  index,
 } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
 
@@ -32,6 +33,7 @@ export const users = pgTable(
     email: varchar({ length: 150 }).notNull(),
     phoneNumber: varchar({ length: 15 }),
     passwordHash: text().notNull(),
+    // Legacy: codes live in otpTransactions. Not read or written any more.
     otp: varchar({ length: 10 }),
     otpCreatedAt: timestamp({ withTimezone: true, mode: "string" }),
     otpExpiration: timestamp({ withTimezone: true, mode: "string" }),
@@ -48,6 +50,8 @@ export const users = pgTable(
     // True for invited-but-not-registered users (created when someone splits
     // with a person who isn't on the app yet). Claimed on signup.
     isPlaceholder: boolean().default(false).notNull(),
+    // When the person last opened their activity feed. Newer entries are unread.
+    activitySeenAt: timestamp({ withTimezone: true, mode: "string" }),
   },
   (table) => [unique("users_email_key").on(table.email)]
 )
@@ -87,6 +91,7 @@ export const expenses = pgTable(
       foreignColumns: [category.id],
       name: "fk_category",
     }).onDelete("cascade"),
+    index("expenses_user_date_idx").on(table.userId, table.expenseDate),
   ]
 )
 
@@ -105,6 +110,7 @@ export const userFinancialSummary = pgTable(
     userId: uuid().notNull(),
     totalIncome: numeric({ precision: 12, scale: 2 }).default("0").notNull(),
     budget: numeric({ precision: 12, scale: 2 }),
+    // Legacy: spending is added up from expenses. Not read or written any more.
     amountSpent: numeric({ precision: 12, scale: 2 }).default("0"),
     amountSaved: numeric({ precision: 12, scale: 2 }).default("0"),
     createdAt: timestamp({ withTimezone: true, mode: "string" })
@@ -193,6 +199,7 @@ export const groups = pgTable(
     image: text(),
     type: varchar("type", { length: 20 }).default("general").notNull(),
     createdByUser: uuid("createdByUser").notNull(),
+    simplifyDebts: boolean("simplify_debts").default(true).notNull(),
     createdAt: timestamp("created_at", {
       withTimezone: true,
       mode: "string",
@@ -231,6 +238,7 @@ export const groupMembers = pgTable(
       name: "groupMembers_userId_fkey",
     }).onDelete("cascade"),
     unique("groupMembers_groupId_userId_key").on(table.groupId, table.userId),
+    index("groupMembers_user_idx").on(table.userId),
   ]
 )
 
@@ -291,6 +299,7 @@ export const splitExpenses = pgTable(
     })
       .defaultNow()
       .notNull(),
+    // Legacy: payments no longer belong to one expense. Not read any more.
     status: varchar({ length: 20 }).default("pending").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
@@ -320,6 +329,8 @@ export const splitExpenses = pgTable(
       foreignColumns: [groups.id],
       name: "splitExpenses_group_id_fkey",
     }).onDelete("cascade"),
+    index("splitExpenses_group_idx").on(table.groupId, table.expenseDate),
+    index("splitExpenses_paid_by_idx").on(table.paidBy),
   ]
 )
 
@@ -330,6 +341,9 @@ export const splitExpenseParticipants = pgTable(
     splitExpenseId: uuid("split_expense_id").notNull(),
     userId: uuid("user_id").notNull(),
     amountOwed: numeric("amount_owed", { precision: 12, scale: 2 }).notNull(),
+    // What was typed for this person: a percent, a share count, an extra amount.
+    splitValue: numeric("split_value", { precision: 12, scale: 2 }),
+    // Legacy: see settlements. amountPaid, status and settledAt are not read any more.
     amountPaid: numeric("amount_paid", { precision: 12, scale: 2 })
       .default("0")
       .notNull(),
@@ -351,14 +365,25 @@ export const splitExpenseParticipants = pgTable(
       foreignColumns: [users.id],
       name: "splitExpenseParticipants_user_id_fkey",
     }).onDelete("cascade"),
+    index("splitExpenseParticipants_expense_idx").on(table.splitExpenseId),
+    index("splitExpenseParticipants_user_idx").on(table.userId),
   ]
 )
 
+/**
+ * Money one person paid another. A payment counts towards a group's balance, or
+ * towards the two people's own balance when groupId is empty.
+ */
 export const settlements = pgTable(
   "settlements",
   {
     id: uuid().defaultRandom().primaryKey().notNull(),
-    splitExpenseId: uuid("split_expense_id").notNull(),
+    // One settle-up can cover several groups. Its payments share a batch.
+    batchId: uuid("batch_id").defaultRandom().notNull(),
+    groupId: uuid("group_id"),
+    createdBy: uuid("created_by"),
+    // Legacy: older payments were tied to one expense.
+    splitExpenseId: uuid("split_expense_id"),
     payerId: uuid("payer_id").notNull(),
     payeeId: uuid("payee_id").notNull(),
     amount: numeric({ precision: 12, scale: 2 }).notNull(),
@@ -372,7 +397,17 @@ export const settlements = pgTable(
       columns: [table.splitExpenseId],
       foreignColumns: [splitExpenses.id],
       name: "settlements_split_expense_id_fkey",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.groupId],
+      foreignColumns: [groups.id],
+      name: "settlements_group_id_fkey",
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [users.id],
+      name: "settlements_created_by_fkey",
+    }).onDelete("set null"),
     foreignKey({
       columns: [table.payerId],
       foreignColumns: [users.id],
@@ -383,9 +418,14 @@ export const settlements = pgTable(
       foreignColumns: [users.id],
       name: "settlements_payee_id_fkey",
     }).onDelete("cascade"),
+    index("settlements_batch_idx").on(table.batchId),
+    index("settlements_group_idx").on(table.groupId, table.settledAt),
+    index("settlements_payer_idx").on(table.payerId),
+    index("settlements_payee_idx").on(table.payeeId),
   ]
 )
 
+// Legacy: balances are calculated from expenses and payments. Not used any more.
 export const userBalances = pgTable(
   "userBalances",
   {
@@ -465,6 +505,7 @@ export const notifications = pgTable(
       foreignColumns: [users.id],
       name: "notifications_userId_fkey",
     }).onDelete("cascade"),
+    index("notifications_user_idx").on(table.userId, table.createdAt),
   ]
 )
 
@@ -502,7 +543,7 @@ export const groupMessages = pgTable(
 )
 
 // ======================================
-// Group Balances Table
+// Group Balances Table (legacy: never written, not used any more)
 // ======================================
 
 export const groupBalances = pgTable(
@@ -556,6 +597,9 @@ export const activityLogs = pgTable(
     action: varchar({ length: 30 }).notNull(), // expense_created, expense_updated, expense_deleted, settlement_created, member_added, member_removed
     description: text().notNull(), // human-readable description
     metadata: text(), // JSON string with additional details
+    // Everyone a non-group entry concerns. Group entries are for all members.
+    audience: uuid().array().default(sql`'{}'::uuid[]`).notNull(),
+    // Legacy: one flag can't be shared by several readers. See activitySeenAt.
     isRead: boolean().default(false).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
@@ -581,7 +625,9 @@ export const activityLogs = pgTable(
       columns: [table.splitExpenseId],
       foreignColumns: [splitExpenses.id],
       name: "activityLogs_split_expense_id_fkey",
-    }).onDelete("cascade"),
+    }).onDelete("set null"),
+    index("activityLogs_group_idx").on(table.groupId, table.createdAt),
+    index("activityLogs_audience_idx").using("gin", table.audience),
   ]
 )
 
