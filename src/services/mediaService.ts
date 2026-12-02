@@ -1,8 +1,4 @@
-import {
-  PutObjectCommand,
-  GetObjectCommand,
-  DeleteObjectCommand,
-} from "@aws-sdk/client-s3"
+import { PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { r2Client, R2_BUCKET_NAME } from "../config/r2"
 import fs from "fs"
@@ -55,18 +51,6 @@ class MediaService {
   }
 
   /**
-   * Deletes an object from R2.
-   */
-  async deleteFile(key: string): Promise<void> {
-    await r2Client.send(
-      new DeleteObjectCommand({
-        Bucket: R2_BUCKET_NAME,
-        Key: key,
-      })
-    )
-  }
-
-  /**
    * Uploads a user's profile picture and returns the presigned URL.
    * @returns { key, url } - The R2 key and a presigned URL for immediate use.
    */
@@ -84,11 +68,16 @@ class MediaService {
   }
 
   /**
-   * Gets a presigned URL for a user's profile picture.
+   * A link the app can show for a stored profile picture. Pictures from Google
+   * are already links; ours are private files that need a signed one.
    */
-  async getProfilePictureUrl(userId: string): Promise<string> {
-    const key = `users/${userId}/profile`
-    return this.getPresignedUrl(key)
+  async photoUrl(stored: string | null): Promise<string | null> {
+    if (!stored || /^https?:/i.test(stored)) return stored || null
+    try {
+      return await this.getPresignedUrl(stored)
+    } catch {
+      return null
+    }
   }
 }
 
