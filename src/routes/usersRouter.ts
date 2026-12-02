@@ -1,35 +1,28 @@
 import express, { RequestHandler } from "express"
 import multer from "multer"
 import {
-  getProfilePic,
-  getUserById,
-  uploadProfilePic,
-  updateProfile,
-  searchUsers,
+  getProfile,
   resolveContact,
+  searchUsers,
+  updateProfile,
+  uploadProfilePic,
 } from "../controllers/usersController"
 import authenticateJWT from "../middlewares/authenticate"
 
 const userRouter = express.Router()
+const upload = multer({ dest: "uploads/" })
 
 userRouter.use(authenticateJWT)
 
-const upload = multer({ dest: "uploads/" })
-userRouter.get("/me", getUserById)
-
+userRouter.get("/me", getProfile)
 userRouter.put("/update-profile", updateProfile)
-userRouter.get("/search", searchUsers)
-userRouter.post("/resolve-contact", resolveContact)
-
-// POST /upload-profile-pic
-// Cast to RequestHandler to fix type mismatch between multer and express types
 userRouter.post(
   "/upload-profile-pic",
+  // Cast to fix type mismatch between multer and express types
   upload.single("image") as unknown as RequestHandler,
   uploadProfilePic
 )
-
-// GET /profile-pic
-userRouter.get("/profile-pic", getProfilePic)
+userRouter.get("/search", searchUsers)
+userRouter.post("/resolve-contact", resolveContact)
 
 export default userRouter
