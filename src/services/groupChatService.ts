@@ -1,204 +1,88 @@
+import { desc, eq } from "drizzle-orm"
 import { db } from "../db"
 import { groupMessages, users } from "../db/schema"
-import { eq, desc } from "drizzle-orm"
+import { getIO } from "../socket"
 import { isGroupMember } from "../utils/access"
+import { HttpError } from "../utils/http"
+import { getPeople } from "./peopleService"
 
-interface SendGroupMessageParams {
-  groupId: string
-  senderId: string
-  message: string
-  messageType?: string // text, expense_added, settlement, member_joined, member_left
-  metadata?: Record<string, any>
+type Message = typeof groupMessages.$inferSelect
+
+const withSenders = async (messages: Message[]) => {
+  const people = await getPeople(messages.map((message) => message.senderId))
+  return messages.map((message) => ({
+    ...message,
+    metadata: message.metadata ? JSON.parse(message.metadata) : null,
+    senderName: people.get(message.senderId)?.name ?? "Unknown",
+    senderProfilePicture: people.get(message.senderId)?.profilePicture ?? null,
+  }))
 }
 
 class GroupChatService {
-  /**
-   * Send a group message. Text messages require premium.
-   */
-  async sendGroupMessage(params: SendGroupMessageParams) {
-    try {
-      const {
+  /** Saves a message and shows it live to everyone in the group. */
+  private async post(
+    groupId: string,
+    senderId: string,
+    message: string,
+    messageType: string,
+    metadata?: Record<string, unknown>
+  ) {
+    const [saved] = await db
+      .insert(groupMessages)
+      .values({
         groupId,
         senderId,
         message,
-        messageType = "text",
-        metadata,
-      } = params
-
-      if (!(await isGroupMember(groupId, senderId))) {
-        return { success: false, statusCode: 403, message: "Not allowed" }
-      }
-
-      // Premium check for text messages
-      if (messageType === "text") {
-        const [user] = await db
-          .select({ isPremium: users.isPremium })
-          .from(users)
-          .where(eq(users.id, senderId))
-          .limit(1)
-
-        if (!user?.isPremium) {
-          return {
-            success: false,
-            statusCode: 403,
-            message:
-              "Group chat is a premium feature. Upgrade to send messages.",
-          }
-        }
-      }
-
-      const [newMessage] = await db
-        .insert(groupMessages)
-        .values({
-          groupId,
-          senderId,
-          message,
-          messageType,
-          metadata: metadata ? JSON.stringify(metadata) : null,
-        })
-        .returning()
-
-      // Fetch sender info for the response
-      const [sender] = await db
-        .select({
-          firstName: users.firstName,
-          lastName: users.lastName,
-          profilePicture: users.profilePicture,
-        })
-        .from(users)
-        .where(eq(users.id, senderId))
-        .limit(1)
-
-      return {
-        success: true,
-        data: {
-          ...newMessage,
-          senderName: sender
-            ? `${sender.firstName} ${sender.lastName}`
-            : "Unknown",
-          senderProfilePicture: sender?.profilePicture || null,
-        },
-      }
-    } catch (error) {
-      console.error("GroupChatService.sendGroupMessage error:", error)
-      return {
-        success: false,
-        message:
-          error instanceof Error ? error.message : "Failed to send message",
-      }
-    }
+        messageType,
+        metadata: metadata ? JSON.stringify(metadata) : null,
+      })
+      .returning()
+    const [full] = await withSenders([saved])
+    getIO().to(`group:${groupId}`).emit("receive-group-message", full)
   }
 
-  /**
-   * Get paginated group messages (all users can read)
-   */
-  async getGroupMessages(
-    groupId: string,
-    page: number = 1,
-    limit: number = 50
-  ) {
-    try {
-      const offset = (page - 1) * limit
-
-      const messages = await db
-        .select({
-          id: groupMessages.id,
-          groupId: groupMessages.groupId,
-          senderId: groupMessages.senderId,
-          message: groupMessages.message,
-          messageType: groupMessages.messageType,
-          metadata: groupMessages.metadata,
-          sentAt: groupMessages.sentAt,
-          senderFirstName: users.firstName,
-          senderLastName: users.lastName,
-          senderProfilePicture: users.profilePicture,
-        })
-        .from(groupMessages)
-        .leftJoin(users, eq(groupMessages.senderId, users.id))
-        .where(eq(groupMessages.groupId, groupId))
-        .orderBy(desc(groupMessages.sentAt))
-        .limit(limit)
-        .offset(offset)
-
-      const formattedMessages = messages.map((msg) => ({
-        id: msg.id,
-        groupId: msg.groupId,
-        senderId: msg.senderId,
-        message: msg.message,
-        messageType: msg.messageType,
-        metadata: msg.metadata ? JSON.parse(msg.metadata) : null,
-        sentAt: msg.sentAt,
-        senderName: msg.senderFirstName
-          ? `${msg.senderFirstName} ${msg.senderLastName}`
-          : "Unknown",
-        senderProfilePicture: msg.senderProfilePicture || null,
-      }))
-
-      return { success: true, data: formattedMessages }
-    } catch (error) {
-      console.error("GroupChatService.getGroupMessages error:", error)
-      return {
-        success: false,
-        message:
-          error instanceof Error ? error.message : "Failed to get messages",
-      }
+  /** A typed message. Group chat is for premium members. */
+  async sendText(groupId: string, senderId: string, message: string) {
+    if (!(await isGroupMember(groupId, senderId))) {
+      throw new HttpError(403, "Not allowed")
     }
+    const [user] = await db
+      .select({ isPremium: users.isPremium })
+      .from(users)
+      .where(eq(users.id, senderId))
+    if (!user?.isPremium) {
+      throw new HttpError(
+        403,
+        "Group chat is a premium feature. Upgrade to send messages."
+      )
+    }
+    await this.post(groupId, senderId, message, "text")
   }
 
-  /**
-   * Add a system message (always allowed, no premium check).
-   * Used for expense/settlement/member change events.
-   */
-  async addSystemMessage(
+  /** A note about an expense, payment or member. Never blocks the action itself. */
+  async addNote(
     groupId: string,
     senderId: string,
     messageType: string,
-    description: string,
-    metadata?: Record<string, any>
+    message: string,
+    metadata?: Record<string, unknown>
   ) {
     try {
-      const [newMessage] = await db
-        .insert(groupMessages)
-        .values({
-          groupId,
-          senderId,
-          message: description,
-          messageType,
-          metadata: metadata ? JSON.stringify(metadata) : null,
-        })
-        .returning()
-
-      // Fetch sender info for socket broadcasting
-      const [sender] = await db
-        .select({
-          firstName: users.firstName,
-          lastName: users.lastName,
-          profilePicture: users.profilePicture,
-        })
-        .from(users)
-        .where(eq(users.id, senderId))
-        .limit(1)
-
-      return {
-        success: true,
-        data: {
-          ...newMessage,
-          senderName: sender
-            ? `${sender.firstName} ${sender.lastName}`
-            : "Unknown",
-          senderProfilePicture: sender?.profilePicture || null,
-        },
-      }
+      await this.post(groupId, senderId, message, messageType, metadata)
     } catch (error) {
-      console.error("GroupChatService.addSystemMessage error:", error)
-      return {
-        success: false,
-        message:
-          error instanceof Error
-            ? error.message
-            : "Failed to add system message",
-      }
+      console.error("Group note failed:", error)
     }
+  }
+
+  async getMessages(groupId: string, limit: number, offset: number) {
+    const messages = await db
+      .select()
+      .from(groupMessages)
+      .where(eq(groupMessages.groupId, groupId))
+      .orderBy(desc(groupMessages.sentAt))
+      .limit(limit)
+      .offset(offset)
+    return withSenders(messages)
   }
 }
 

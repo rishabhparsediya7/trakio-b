@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm"
 import { sendPushNotification } from "./firebaseAdmin"
 import GroupChatService from "./services/groupChatService"
 import { isGroupMember, isUuid } from "./utils/access"
+import { HttpError } from "./utils/http"
 import { verifyAccessToken } from "./utils/jwt"
 
 let io: Server
@@ -178,73 +179,15 @@ export function initSocket(server: any) {
         const { groupId, message } = payload ?? {}
         if (!isUuid(groupId) || !message) return
         try {
-          const result = await GroupChatService.sendGroupMessage({
-            groupId,
-            senderId,
-            message,
-            messageType: "text",
-          })
-
-          if (result.success) {
-            // Broadcast to all members in the group room
-            io.to(`group:${groupId}`).emit("receive-group-message", {
-              ...result.data,
-              groupId,
-            })
-          } else {
-            // Notify sender of failure (e.g., premium required)
-            socket.emit("group-message-error", {
-              groupId,
-              message: result.message,
-              statusCode: (result as any).statusCode || 400,
-            })
-          }
+          await GroupChatService.sendText(groupId, senderId, message)
         } catch (err) {
-          console.error("send-group-message failed:", err)
+          const known = err instanceof HttpError
+          if (!known) console.error("send-group-message failed:", err)
           socket.emit("group-message-error", {
             groupId,
-            message: "Failed to send message",
+            message: known ? err.message : "Failed to send message",
+            statusCode: known ? err.status : 500,
           })
-        }
-      }
-    )
-
-    // ======================================
-    // 1:1 Expense System Messages
-    // ======================================
-
-    socket.on(
-      "send-expense-message",
-      async (payload: {
-        receiverId: string
-        message: string
-        metadata: { splitExpenseId: string; amount: number; action: string }
-      }) => {
-        const senderId = userId
-        const { receiverId, message, metadata } = payload ?? {}
-        if (!isUuid(receiverId) || !message || !metadata) return
-        try {
-          // Save to messages DB
-          await db.insert(messages).values({
-            senderId,
-            receiverId,
-            message,
-            nonce: `expense_${metadata.splitExpenseId}_${Date.now()}`,
-          })
-
-          // Send via socket if receiver is online
-          const receiverSocketId = onlineUsers.get(receiverId)
-          if (receiverSocketId) {
-            io.to(receiverSocketId).emit("receive-message", {
-              senderId,
-              message,
-              nonce: `expense_${metadata.splitExpenseId}_${Date.now()}`,
-              type: "expense_notification",
-              metadata,
-            })
-          }
-        } catch (err) {
-          console.error("send-expense-message failed:", err)
         }
       }
     )
