@@ -1,4 +1,27 @@
+# Local development: `yarn db:up` starts only the database, then `yarn dev`
+# runs the API on your Mac against it. The user, password, database name and
+# port come from .env (DB_USER, DB_PASSWORD, DB_NAME, DB_PORT).
 services:
+  db:
+    image: postgres:17-alpine
+    container_name: trakio-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - trakio-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # The published API image. Not needed for `yarn dev`; start it with
+  # `docker compose up -d app` to run everything in Docker.
   app:
     image: parsediyar/expense-manager:latest
     container_name: trakio
@@ -7,6 +30,14 @@ services:
       - "8001:8000"
     env_file:
       - .env
+    environment:
+      # Inside Docker the database is reached by its service name, without SSL.
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_SSL: "false"
+    depends_on:
+      db:
+        condition: service_healthy
     volumes:
       - ./uploads:/app/uploads
       # Uncomment the next line if you have the firebase service account key locally
@@ -25,3 +56,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
+
+volumes:
+  trakio-pgdata:

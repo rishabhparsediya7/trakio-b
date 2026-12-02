@@ -10,6 +10,8 @@
     "build": "tsc",
     "lint": "prettier --check .",
     "format": "prettier --write .",
+    "db:up": "docker compose up -d --wait db",
+    "db:down": "docker compose stop db",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
