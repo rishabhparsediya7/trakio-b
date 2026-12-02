@@ -8,7 +8,9 @@ import authRouter from "./routes/authRouter"
 import groupRouter from "./routes/groupRouter"
 import expenseRouter from "./routes/expenseRouter"
 import chatRouter from "./routes/chatRouter"
-import splitExpenseRouter from "./routes/splitExpenseRouter"
+import splitRouter from "./routes/splitRouter"
+import friendRouter from "./routes/friendRouter"
+import activityRouter from "./routes/activityRouter"
 import notificationRouter from "./routes/notificationRouter"
 
 dotenv.config()
@@ -27,7 +29,9 @@ app.use("/api/users", usersRouter)
 app.use("/api/group", groupRouter)
 app.use("/api/expense", expenseRouter)
 app.use("/api/chat", chatRouter)
-app.use("/api/split", splitExpenseRouter)
+app.use("/api/split", splitRouter)
+app.use("/api/friends", friendRouter)
+app.use("/api/activity", activityRouter)
 app.use("/api/notifications", notificationRouter)
 
 app.get("/", async (req, res) => {
