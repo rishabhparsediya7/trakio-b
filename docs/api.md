@@ -39,11 +39,14 @@ payments by `services/balanceService.ts`, and every screen reads from it.
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/friends` | Home balance and the people list: `{ summary, people }`. Each person has `balance`, `parts` (per group, `null` for just you two), `isFriend`, `isPlaceholder` and the last chat message. |
-| GET | `/api/friends/requests` | `{ received, sent }` |
-| POST | `/api/friends/request` | `{ friendId }` |
-| POST | `/api/friends/respond` | `{ friendId, action: "accept" \| "reject" }` |
-| GET | `/api/users/search?q=` | People you know by name or email; anyone else only by full email or phone. |
+| GET | `/api/friends` | Home balance and the people list: `{ summary, people }`. Each person has `balance`, `parts` (per group, `null` for just you two), `isFriend`, `isPlaceholder`, `relation` (`friend`, `sent`, `received` or `null`) and the last chat message. People you invited by email are listed too. |
+| GET | `/api/friends/requests` | `{ received, sent }`, newest first. Each has `isPlaceholder` (an email invite to someone not on Trakio) and `createdAt`. |
+| GET | `/api/friends/suggestions` | People you share a group or split with, or who asked you, who aren't friends yet: `relation` and the shared `groups`. |
+| POST | `/api/friends/request` | `{ friendId }` → `{ result }`: `sent`, `friend` (they had asked you, so it's accepted) or `invited` (not on Trakio: the invite email goes out, again on a repeat). Never fails on a repeat. |
+| POST | `/api/friends/invite` | `{ email, name? }`: a request to whoever owns the email, or an invite. Returns `{ person, result }`. When an invited person signs up, everyone who invited them becomes their friend. |
+| POST | `/api/friends/cancel` | `{ friendId }`: take back a request or invite you sent. |
+| POST | `/api/friends/respond` | `{ friendId, action: "accept" \| "reject" }`. A decline sends no notification. |
+| GET | `/api/users/search?q=` | People you know by name or email; anyone else only by full email or phone. Each result has `relation`. |
 | POST | `/api/users/resolve-contact` | Find someone by email, or add them as invited. |
 | GET | `/api/users/me` | Your profile. |
 | PUT | `/api/users/update-profile` | `{ name?, phoneNumber? }` |
