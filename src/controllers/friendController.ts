@@ -8,9 +8,33 @@ export const getFriends = handle((req) => FriendService.list(req.userId))
 
 export const getRequests = handle((req) => FriendService.requests(req.userId))
 
+export const getSuggestions = handle((req) =>
+  FriendService.suggestions(req.userId)
+)
+
 export const sendRequest = [
   ...validate([friendId]),
-  handle((req) => FriendService.request(req.userId, req.body.friendId)),
+  handle(async (req) => ({
+    result: await FriendService.request(req.userId, req.body.friendId),
+  })),
+]
+
+export const cancelRequest = [
+  ...validate([friendId]),
+  handle((req) => FriendService.cancel(req.userId, req.body.friendId)),
+]
+
+export const inviteByEmail = [
+  ...validate([
+    body("email").isEmail().withMessage("Enter a valid email"),
+    body("name").optional().isString().isLength({ max: 100 }),
+  ]),
+  handle((req) =>
+    FriendService.invite(req.userId, {
+      email: req.body.email,
+      name: req.body.name,
+    })
+  ),
 ]
 
 export const respondToRequest = [

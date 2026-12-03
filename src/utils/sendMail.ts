@@ -143,3 +143,23 @@ export const sendReminderEmail = ({
     heading: `You owe ${fromName} ${amount}`,
     lines: ["Open Trakio to see the details and settle up."],
   })
+
+export const sendFriendInviteEmail = ({
+  email,
+  inviterName,
+  appUrl,
+}: {
+  email: string
+  inviterName: string
+  appUrl: string
+}) =>
+  sendNoteEmail({
+    email,
+    appUrl,
+    subject: `${inviterName} invited you to Trakio`,
+    heading: `${inviterName} wants to split expenses with you`,
+    lines: [
+      "Trakio is where friends split bills and settle up.",
+      `Sign up with this email and you and ${inviterName} are friends straight away, with any shared expenses already there.`,
+    ],
+  })
