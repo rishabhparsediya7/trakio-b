@@ -4,7 +4,7 @@ import { users } from "../db/schema"
 import { HttpError } from "../utils/http"
 import { containing } from "../utils/text"
 import MediaService from "./mediaService"
-import { knownPeople } from "./peopleService"
+import { getRelations, knownPeople } from "./peopleService"
 
 const contact = {
   id: users.id,
@@ -76,6 +76,7 @@ class UsersService {
     const like = containing(text)
     const phone = digits(text)
     const isKnown = sql<boolean>`${users.id} IN (${knownPeople(userId)})`
+    const relations = getRelations(userId)
     const rows = await db
       .select({ ...contact, isKnown })
       .from(users)
@@ -104,9 +105,11 @@ class UsersService {
       )
       .orderBy(sql`${isKnown} DESC`, users.firstName)
       .limit(20)
+    const relation = await relations
     return Promise.all(
       rows.map(async ({ email, phoneNumber, ...row }) => ({
         ...row,
+        relation: relation.get(row.id) ?? null,
         // Don't reveal the half of the contact details that wasn't searched.
         email:
           row.isKnown || email.toLowerCase() === text.toLowerCase()
