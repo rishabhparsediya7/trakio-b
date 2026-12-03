@@ -64,3 +64,29 @@ export const splitPartners = (userId: string) => sql`
     JOIN "splitExpenseParticipants" mine ON mine.split_expense_id = e.id
     WHERE mine.user_id = ${userId} AND e.group_id IS NULL
 `
+
+export type Relation = "friend" | "sent" | "received" | null
+
+/**
+ * Where someone stands with each person: friends, a request you sent, or one
+ * they sent you. People with no friend row aren't in the map.
+ */
+export const getRelations = async (userId: string) => {
+  const { rows } = await db.execute(sql`
+    SELECT CASE WHEN user_id = ${userId} THEN friend_id ELSE user_id END AS id,
+           CASE WHEN status = 'accepted' THEN 'friend'
+                WHEN user_id = ${userId} THEN 'sent' ELSE 'received' END AS relation
+    FROM friends
+    WHERE (user_id = ${userId} OR friend_id = ${userId})
+      AND status IN ('accepted', 'pending')
+  `)
+  const map = new Map<string, Exclude<Relation, null>>()
+  for (const row of rows as {
+    id: string
+    relation: "friend" | "sent" | "received"
+  }[]) {
+    // A friendship wins over a stray pending row in the other direction.
+    if (map.get(row.id) !== "friend") map.set(row.id, row.relation)
+  }
+  return map
+}
