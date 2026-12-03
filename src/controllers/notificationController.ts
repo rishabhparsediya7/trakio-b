@@ -1,15 +1,14 @@
 import { Request, Response } from "express"
 import { db } from "../db"
 import { deviceTokens, notifications } from "../db/schema"
-import { eq, and, desc, sql, count } from "drizzle-orm"
+import { eq, and, desc, count } from "drizzle-orm"
 
 export const registerToken = async (req: Request, res: Response) => {
-  const { userId, token, platform } = req.body
+  const userId = req.userId
+  const { token, platform } = req.body
 
-  if (!userId || !token || !platform) {
-    return res
-      .status(400)
-      .json({ error: "userId, token, and platform are required" })
+  if (!token || !platform) {
+    return res.status(400).json({ error: "token and platform are required" })
   }
 
   try {
@@ -35,10 +34,11 @@ export const registerToken = async (req: Request, res: Response) => {
 }
 
 export const unregisterToken = async (req: Request, res: Response) => {
-  const { userId, token } = req.body
+  const userId = req.userId
+  const { token } = req.body
 
-  if (!userId || !token) {
-    return res.status(400).json({ error: "userId and token are required" })
+  if (!token) {
+    return res.status(400).json({ error: "token is required" })
   }
 
   try {
@@ -57,16 +57,8 @@ export const unregisterToken = async (req: Request, res: Response) => {
 }
 
 export const getNotifications = async (req: Request, res: Response) => {
-  let { userId } = req.params
+  const userId = req.userId
   const { limit = "20", offset = "0" } = req.query
-
-  if (userId === "me" || !userId) {
-    userId = req.userId as string
-  }
-
-  if (!userId) {
-    return res.status(400).json({ error: "userId is required" })
-  }
 
   try {
     const [result, unreadCountResult] = await Promise.all([
@@ -102,7 +94,12 @@ export const markAsRead = async (req: Request, res: Response) => {
     await db
       .update(notifications)
       .set({ isRead: true })
-      .where(eq(notifications.id, notificationId))
+      .where(
+        and(
+          eq(notifications.id, notificationId),
+          eq(notifications.userId, req.userId)
+        )
+      )
 
     res.status(200).json({ success: true })
   } catch (error) {
@@ -112,15 +109,7 @@ export const markAsRead = async (req: Request, res: Response) => {
 }
 
 export const markAllAsRead = async (req: Request, res: Response) => {
-  let { userId } = req.params
-
-  if (userId === "me" || !userId) {
-    userId = req.userId as string
-  }
-
-  if (!userId) {
-    return res.status(400).json({ error: "userId is required" })
-  }
+  const userId = req.userId
 
   try {
     await db

@@ -21,24 +21,28 @@ admin.initializeApp({
 
 /**
  * Send a push notification to a specific user across all their devices.
- * Also stores the notification in the database for in-app inbox.
+ * Also stores it in the in-app inbox, unless told not to.
  */
 export async function sendPushNotification(
   userId: string,
   title: string,
   body: string,
   data: Record<string, string> = {},
-  type: string = "general"
+  type: string = "general",
+  { inbox = true } = {}
 ) {
   try {
-    // Store notification in the database for in-app inbox
-    await db.insert(notifications).values({
-      userId,
-      type,
-      title,
-      body,
-      data: JSON.stringify(data),
-    })
+    // Store notification in the database for in-app inbox. Things already in
+    // the activity feed skip this, so nothing is listed or counted twice.
+    if (inbox) {
+      await db.insert(notifications).values({
+        userId,
+        type,
+        title,
+        body,
+        data: JSON.stringify(data),
+      })
+    }
 
     // Get all FCM tokens for this user
     const result = await db

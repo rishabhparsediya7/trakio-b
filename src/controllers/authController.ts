@@ -7,7 +7,20 @@ export const signinWithGoogle = async (req: Request, res: Response) => {
   if (!idToken) {
     return res.status(400).json({ error: "ID token is required" })
   }
-  const payload = await verifyGoogleToken(idToken)
+  let payload
+  try {
+    payload = await verifyGoogleToken(idToken)
+  } catch {
+    // Must not escape: an unhandled rejection would stop the server.
+    return res
+      .status(401)
+      .json({ success: false, message: "Invalid Google token" })
+  }
+  if (!payload.email || !payload.email_verified) {
+    return res
+      .status(401)
+      .json({ success: false, message: "Google email is not verified" })
+  }
   const response = await AuthService.findOrCreate(
     payload.email!,
     payload.given_name!,
@@ -24,7 +37,6 @@ export const signinWithGoogle = async (req: Request, res: Response) => {
 export const signup = async (req: Request, res: Response) => {
   const { email, firstName, lastName, password } = req.body
   if (!email || !firstName || !lastName || !password) {
-    console.log(email, firstName, lastName, password)
     return res
       .status(400)
       .json({ error: "Inputs are required - Email / First Name / Last Name" })
@@ -59,16 +71,27 @@ export const login = async (req: Request, res: Response) => {
 }
 
 export const verifyOTP = async (req: Request, res: Response) => {
-  const { email, otp } = req.body
+  const { email, otp, signupToken } = req.body
   if (!email || !otp) {
     return res.status(400).json({ error: "Email and OTP are required" })
   }
-  const response = await AuthService.verifyOTP(email, otp)
+  const response = await AuthService.verifyOTP(email, otp, signupToken)
   if (response.success) {
     res.status(200).json(response)
   } else {
     res.status(400).json(response)
   }
+}
+
+export const resendOTP = async (req: Request, res: Response) => {
+  const { email, signupToken } = req.body
+  if (!email || !signupToken) {
+    return res
+      .status(400)
+      .json({ success: false, message: "Please sign up again" })
+  }
+  const response = await AuthService.resendSignupCode(email, signupToken)
+  res.status(response.success ? 200 : 400).json(response)
 }
 
 export const sendOTP = async (req: Request, res: Response) => {

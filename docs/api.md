@@ -1,0 +1,119 @@
+# Trakio API
+
+One job, one endpoint. Every route below needs `Authorization: Bearer <token>`
+except the auth ones. Routes built on the shared helper answer
+`{ success: true, data }`, or `{ success: false, message }` with a 4xx status.
+Amounts are rupees as numbers (two decimals); all sums are done in paise.
+
+Balances are never stored. They are worked out from expense shares and
+payments by `services/balanceService.ts`, and every screen reads from it.
+
+## Splitting
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| POST | `/api/split/create` | New expense. `splitType`: `equal`, `exact`, `percent`, `shares`, `adjust`. Each participant sends `value` (amount, percent, share count or extra); the server works out the shares. |
+| GET | `/api/split/details/:id` | One expense with everyone's share and `canEdit`. |
+| PUT | `/api/split/:id` | Edit an expense (creator or payer). |
+| DELETE | `/api/split/:id` | Delete an expense (creator or payer). Payments stay, so the balance shifts back. |
+| GET | `/api/split/entries` | Expenses and payments in one list. `?groupId`, `?friendId`, `?search`, `?page`, `?limit`. Returns `{ entries, hasMore }`; each entry has `addedAt`, and with `friendId` also `theirShare`. |
+| POST | `/api/split/settle` | Record a payment with a friend: `{ friendId, groupId?, amount?, note? }`. No `groupId` covers everything between you; `groupId: null` only what is outside groups; no `amount` settles in full. Returns a `batchId`. |
+| DELETE | `/api/split/settle/:batchId` | Undo a settle-up. |
+| POST | `/api/split/remind` | Remind someone who owes you. Once a day per person. People who haven't joined yet get an email. |
+
+## Groups
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/api/group/list` | Your groups with your balance, your debts in each, members and the latest entry. |
+| GET | `/api/group/details/:id` | Members with their net, who owes whom (`debts`), `paymentsNeeded`, `canLeave`, and totals by category and person. |
+| POST | `/api/group/create` | `{ name, members?, type?, description?, image? }` |
+| POST | `/api/group/update` | `{ groupId, name?, description?, image?, type?, simplifyDebts? }` |
+| POST | `/api/group/addMembers` | `{ groupId, members }` |
+| POST | `/api/group/removeMembers` | Leave, or (creator) remove people. Blocked while they owe or are owed. If the creator leaves, the next member takes over; the last one out deletes the group. |
+| POST | `/api/group/deleteGroup` | Creator only, once everyone is settled. |
+| GET | `/api/group/:id/messages` | Chat history. Sending is over the socket (`send-group-message`). |
+| GET | `/api/group/:id/export` | The group as a CSV file. |
+
+## People
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/api/friends` | Home balance and the people list: `{ summary, people }`. Each person has `balance`, `parts` (per group, `null` for just you two), `isFriend`, `isPlaceholder` and the last chat message. |
+| GET | `/api/friends/requests` | `{ received, sent }` |
+| POST | `/api/friends/request` | `{ friendId }` |
+| POST | `/api/friends/respond` | `{ friendId, action: "accept" \| "reject" }` |
+| GET | `/api/users/search?q=` | People you know by name or email; anyone else only by full email or phone. |
+| POST | `/api/users/resolve-contact` | Find someone by email, or add them as invited. |
+| GET | `/api/users/me` | Your profile. |
+| PUT | `/api/users/update-profile` | `{ name?, phoneNumber? }` |
+| POST | `/api/users/upload-profile-pic` | Multipart `image`. |
+
+## Activity and notifications
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/api/activity` | What happened in your groups and splits. `?groupId`, `?page`. |
+| GET | `/api/activity/unread` | `{ count }` since you last opened the feed. |
+| POST | `/api/activity/seen` | Marks the feed as seen. |
+| GET | `/api/notifications/me` | Inbox: friend requests, reminders, messages. Split events live in the activity feed only. |
+| PATCH | `/api/notifications/me/read-all` | |
+| PATCH | `/api/notifications/:id/read` | |
+| POST | `/api/notifications/register-token` | Push token. |
+| POST | `/api/notifications/unregister-token` | |
+
+## My money
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/api/expense/summary` | One month: income, budget, personal spend, your share of splits, what's left, by category, latest five. `?month`, `?year`. |
+| GET | `/api/expense` | Spending list: personal expenses and your split shares (`kind`). `?filter`, `?startDate`, `?endDate`, `?categoryId`, `?paymentMethodId`, `?source=personal\|split`, `?sortBy`, `?sortOrder`, `?page`, `?limit`. |
+| POST | `/api/expense/add` | `{ expenses: [...] }`, one or many. |
+| PUT | `/api/expense/:id` | Edit a personal expense. |
+| DELETE | `/api/expense/:id` | |
+| PUT | `/api/expense/plan` | `{ income?, budget?, month?, year? }` |
+| GET | `/api/expense/options` | Categories and payment methods. |
+| POST | `/api/expense/parse-text` | Quick add: text to drafts. |
+| GET | `/api/expense/generate-report` | PDF of the same list as `GET /api/expense`. |
+
+## Chat keys
+
+`/api/chat/upload-key`, `/upload-passphrase`, `/get-user-keys/:userId` and
+`/history` are unchanged. Messages go over the socket.
+
+## What was removed, and what replaces it
+
+| Removed | Use instead |
+| --- | --- |
+| `GET /api/split/list`, `GET /api/split/group/:groupId/expenses` | `GET /api/split/entries` |
+| `GET /api/split/balances`, `GET /api/split/balance/:friendId` | `GET /api/friends` |
+| `GET /api/split/settlements/:friendId` | `GET /api/split/entries?friendId=` |
+| Settle by `splitExpenseId`, `payerId`, `payeeId` | `POST /api/split/settle` with `friendId` |
+| `GET /api/group/:id/members` | `GET /api/group/details/:id` |
+| `GET /api/group/:id/activity`, `/api/group/activity/feed`, `/activity/unread`, `POST /activity/read` | `/api/activity` |
+| `POST /api/group/:id/messages` | Socket `send-group-message` |
+| `GET /api/chat/getFriends/:userId` | `GET /api/friends` |
+| `/api/chat/splink/request`, `/response`, `/pending`, `/sent` | `/api/friends/request`, `/respond`, `/requests` |
+| `POST /api/chat/message`, socket `send-expense-message` | Socket `send-message` |
+| `GET /api/expense/get-home-summary`, `/getExpenseByCategory`, `/get-user-finance-summary`, `/getWeekChart` | `GET /api/expense/summary` |
+| `POST /api/expense/add-budget`, `/add-income` | `PUT /api/expense/plan` |
+| `POST /api/expense/bulk-add` | `POST /api/expense/add` |
+| `POST /api/expense/update`, `/delete/:id`, `/details/:id` | `PUT` / `DELETE /api/expense/:id` |
+| `GET /api/users/profile-pic` | `GET /api/users/me` |
+| `GET /api/notifications/:userId`, `PATCH /:userId/read-all` | The `/me` routes |
+
+## Database
+
+Migration `0008_split_first` makes payments independent of expenses
+(`settlements.group_id`, `batch_id`, `created_by`), adds
+`groups.simplify_debts`, `splitExpenseParticipants.split_value`,
+`activityLogs.audience` and `users.activitySeenAt`, and seeds categories and
+payment methods into empty tables. Older payments get their expense's group;
+amounts marked as paid without a payment row become one, so balances don't
+change.
+
+Still in the schema but no longer used, to drop in a later migration once
+production has run on this version: `userBalances`, `groupBalances`,
+`splitExpenseParticipants.amount_paid/status/settled_at`,
+`splitExpenses.status`, `settlements.split_expense_id`,
+`activityLogs.isRead`, `users.otp*`, `userFinancialSummary.amountSpent/amountSaved`.

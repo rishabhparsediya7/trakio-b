@@ -1,305 +1,136 @@
-import { Request, Response } from "express"
-import ExpenseService, { filterType } from "../services/expenseService"
+import { Request } from "express"
+import { body, param, query, ValidationChain } from "express-validator"
+import ExpenseService from "../services/expenseService"
+import { createExpenseReport } from "../services/reportService"
 import { parseRawTextToDrafts } from "../utils/expenseParser"
+import { handle, HttpError, paging, validate } from "../utils/http"
 
-// Add an Expense
-export const addExpense = async (req: Request, res: Response) => {
-  const { amount, description, category, expenseDate, paymentMethod } = req.body
-  const userId = req?.userId
-
-  if (!userId) {
-    res.status(400).json({ success: false, message: "Invalid Request" })
-    return
+const expenseFields = (prefix = "", edit = false) => {
+  const field = (name: string) => {
+    const chain = body(prefix + name)
+    return edit ? chain.optional() : chain
   }
+  const id = (name: string): ValidationChain =>
+    body(prefix + name)
+      .optional({ values: "falsy" })
+      .isInt({ min: 1 })
+      .withMessage(`Invalid ${name}`)
+  return [
+    field("amount")
+      .isFloat({ min: 0.01, max: 99999999 })
+      .withMessage("Amount must be a positive number"),
+    field("description")
+      .isString()
+      .trim()
+      .isLength({ min: 1, max: 200 })
+      .withMessage("Description is required"),
+    id("category"),
+    id("paymentMethod"),
+    body(prefix + "expenseDate")
+      .optional({ values: "falsy" })
+      .isISO8601()
+      .withMessage("Invalid date"),
+  ]
+}
 
-  if (!amount || !description) {
-    res.status(400).json({ success: false, message: "Missing required fields" })
-    return
+const expenseId = param("id").isUUID().withMessage("Invalid expense")
+
+const month = (where: typeof body) => [
+  where("month").optional().isInt({ min: 1, max: 12 }).toInt(),
+  where("year").optional().isInt({ min: 2000, max: 2200 }).toInt(),
+]
+
+const filters = (req: Request) => {
+  const text = (name: string) => {
+    const value = req.query[name]
+    return typeof value === "string" ? value : undefined
   }
-
-  const response = await ExpenseService.addExpense({
-    userId,
-    amount,
-    category,
-    description,
-    expenseDate,
-    paymentMethodId: paymentMethod,
-  })
-
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
+  return {
+    filter: text("filter"),
+    startDate: text("startDate"),
+    endDate: text("endDate"),
+    categoryId: text("categoryId"),
+    paymentMethodId: text("paymentMethodId"),
+    source: text("source"),
+    sortBy: text("sortBy"),
+    sortOrder: text("sortOrder"),
   }
 }
 
-// Get Expenses for a user
-export const getExpense = async (req: Request, res: Response) => {
-  try {
-    const userId = req?.userId
+/** One or many: the quick-add screen saves several at once. */
+export const addExpenses = [
+  ...validate([
+    body("expenses")
+      .isArray({ min: 1, max: 100 })
+      .withMessage("Add at least one expense"),
+    ...expenseFields("expenses.*."),
+  ]),
+  handle((req) => ExpenseService.add(req.userId, req.body.expenses), 201),
+]
 
-    if (!userId) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Invalid Request" })
-    }
-
-    const {
-      filter,
-      startDate,
-      endDate,
-      page = 1,
-      limit = 10,
-      sortBy = "expenseDate",
-      sortOrder = "desc",
-      categoryId,
-      paymentMethodId,
-    } = req.query
-
-    const filters = {
-      filter: filter as filterType,
-      startDate: startDate as string,
-      endDate: endDate as string,
-      page: parseInt(page as string, 10),
-      limit: parseInt(limit as string, 10),
-      sortBy: sortBy as string,
-      sortOrder: sortOrder as string,
-      categoryId: categoryId as string,
-      paymentMethodId: paymentMethodId as string,
-    }
-
-    const response = await ExpenseService.getExpense({ userId, ...filters })
-
-    if (response.success) {
-      return res.status(200).json(response)
-    } else {
-      return res.status(400).json(response)
-    }
-  } catch (error) {
-    return res.status(400).json({ success: false, message: error })
-  }
-}
-// Update an Expense
-export const updateExpense = async (req: Request, res: Response) => {
-  const { expenseId, amount, description } = req.body
-
-  if (!expenseId || !amount || !description) {
-    res.status(400).json({ success: false, message: "Missing required fields" })
-    return
-  }
-  const response = await ExpenseService.updateExpense({
-    expenseId,
-    amount,
-    description,
-  })
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
-
-// Delete an Expense
-export const deleteExpense = async (req: Request, res: Response) => {
-  const { expenseId } = req.params
-  const response = await ExpenseService.deleteExpense(expenseId)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
-
-// Get Exepense Details
-export const getExpenseDetails = async (req: Request, res: Response) => {
-  const { expenseId } = req.params
-  const response = await ExpenseService.getExpenseDetails(expenseId)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
-
-// Get Expenses by Dates
-export const getWeekChart = async (req: Request, res: Response) => {
-  const userId = req?.userId
-
-  if (!userId) {
-    res.status(400).json({ success: false, message: "Invalid Request" })
-    return
-  }
-
-  try {
-    const response = await ExpenseService.getCurrentWeekChart(userId)
-    res.status(response.success ? 200 : 400).json(response)
-  } catch (error) {
-    res.status(500).json({ success: false, message: error })
-  }
-}
-
-export const getExpenseByCategory = async (req: Request, res: Response) => {
-  const userId = req?.userId
-
-  if (!userId) {
-    res.status(400).json({ success: false, message: "Invalid Request" })
-    return
-  }
-
-  try {
-    const response = await ExpenseService.getExpensByCategory(userId)
-    if (response?.success) {
-      res.status(200).json(response)
-    } else {
-      res.status(400).json(response)
-    }
-  } catch (error) {
-    res.status(500).json({ success: false, message: error })
-  }
-}
-
-// add budget and income
-export const addBudget = async (req: Request, res: Response) => {
-  const { amount, month, year } = req.body
-  const userId = req?.userId
-
-  if (!userId) {
-    res.status(400).json({ success: false, message: "Invalid Request" })
-    return
-  }
-
-  const response = await ExpenseService.addOrUpdateBudgetForMonth({
-    userId,
-    budget: amount,
-    month,
-    year,
-  })
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
-
-export const addIncome = async (req: Request, res: Response) => {
-  const { amount, month, year } = req.body
-  const userId = req?.userId
-
-  if (!userId) {
-    res.status(400).json({ success: false, message: "Invalid Request" })
-    return
-  }
-
-  const response = await ExpenseService.addOrUpdateIncomeForMonth({
-    userId,
-    income: amount,
-    month,
-    year,
-  })
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
-
-export const getUserFinanceSummary = async (req: Request, res: Response) => {
-  const userId = req?.userId
-  const { month, year } = req.body
-
-  if (!userId) {
-    res.status(400).json({ success: false, message: "Invalid Request" })
-    return
-  }
-
-  try {
-    const response = await ExpenseService.getUserFinanceSummary({
-      userId,
-      month,
-      year,
+export const updateExpense = [
+  ...validate([expenseId, ...expenseFields("", true)]),
+  handle((req) => {
+    const { amount, description, category, expenseDate, paymentMethod } = req.body
+    return ExpenseService.update(req.params.id, req.userId, {
+      amount,
+      description,
+      category,
+      expenseDate,
+      paymentMethod,
     })
-    if (response?.success) {
-      res.status(200).json(response)
-    } else {
-      res.status(400).json(response)
-    }
-  } catch (error) {
-    res.status(500).json({ success: false, message: error })
-  }
-}
+  }),
+]
 
-export const getHomeSummary = async (req: Request, res: Response) => {
-  const userId = req?.userId
+export const deleteExpense = [
+  ...validate([expenseId]),
+  handle((req) => ExpenseService.remove(req.params.id, req.userId)),
+]
 
-  if (!userId) {
-    res.status(400).json({ success: false, message: "Invalid Request" })
-    return
-  }
+export const getExpenses = handle((req) => {
+  const { limit, offset } = paging(req, 10)
+  return ExpenseService.list(req.userId, { ...filters(req), limit, offset })
+})
 
-  try {
-    const response = await ExpenseService.getHomeSummary({ userId })
-    if (response?.success) {
-      res.status(200).json(response)
-    } else {
-      res.status(400).json(response)
-    }
-  } catch (error) {
-    res.status(500).json({ success: false, message: error })
-  }
-}
-
-// Quick Add: Parse raw text into draft expenses
-export const getDraftExpenses = async (req: Request, res: Response) => {
-  try {
-    const { rawText } = req.body
-    if (!rawText) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Raw text is required" })
-    }
-
-    const drafts = parseRawTextToDrafts(rawText)
-    return res.status(200).json({ success: true, data: drafts })
-  } catch (error) {
-    console.error("Error parsing raw text:", error)
-    return res
-      .status(500)
-      .json({ success: false, message: (error as Error).message })
-  }
-}
-
-// Quick Add: Confirm and save verified expenses
-export const confirmBulkAdd = async (req: Request, res: Response) => {
-  try {
-    const userId = req?.userId
-    if (!userId) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Invalid Request" })
-    }
-
-    const { verifiedExpenses } = req.body
-    if (!verifiedExpenses || !Array.isArray(verifiedExpenses)) {
-      return res.status(400).json({
-        success: false,
-        message: "Verified expenses array is required",
-      })
-    }
-
-    const response = await ExpenseService.bulkAddExpenses(
-      userId,
-      verifiedExpenses
+export const getSummary = [
+  ...validate(month(query as typeof body)),
+  handle((req) =>
+    ExpenseService.summary(
+      req.userId,
+      Number(req.query.month) || undefined,
+      Number(req.query.year) || undefined
     )
+  ),
+]
 
-    if (response.success) {
-      return res.status(201).json(response)
-    } else {
-      return res.status(400).json(response)
-    }
-  } catch (error) {
-    console.error("Error confirming bulk add:", error)
-    return res
-      .status(500)
-      .json({ success: false, message: (error as Error).message })
+export const setPlan = [
+  ...validate([
+    body(["income", "budget"])
+      .optional({ values: "null" })
+      .isFloat({ min: 0, max: 9999999999 })
+      .withMessage("Enter a valid amount"),
+    ...month(body),
+  ]),
+  handle((req) => {
+    const { income, budget, month, year } = req.body
+    return ExpenseService.setPlan(req.userId, { income, budget, month, year })
+  }),
+]
+
+export const getOptions = handle(() => ExpenseService.options())
+
+/** Quick add: turns typed text into drafts for the person to check. */
+export const parseText = handle(async (req) => {
+  const { rawText } = req.body
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    throw new HttpError(400, "Raw text is required")
   }
-}
+  return parseRawTextToDrafts(rawText)
+})
+
+export const getReport = handle(async (req, res) => {
+  const pdf = await createExpenseReport(req.userId, filters(req))
+  res.setHeader("Content-Type", "application/pdf")
+  res.setHeader("Content-Disposition", "attachment; filename=report.pdf")
+  res.end(pdf)
+})

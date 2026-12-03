@@ -1,12 +1,11 @@
--- Current sql file was generated after introspecting the database
--- If you want to run this migration please uncomment this code before executing migrations
-/*
-CREATE TABLE "category" (
+-- First version of the database. Databases that already have it skip this file.
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS "category" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(100) NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "users" (
+CREATE TABLE IF NOT EXISTS "users" (
 	"id" uuid PRIMARY KEY DEFAULT uuid_generate_v4() NOT NULL,
 	"firstName" varchar(100) NOT NULL,
 	"lastName" varchar(100) NOT NULL,
@@ -24,7 +23,7 @@ CREATE TABLE "users" (
 	CONSTRAINT "users_email_key" UNIQUE("email")
 );
 --> statement-breakpoint
-CREATE TABLE "expenses" (
+CREATE TABLE IF NOT EXISTS "expenses" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"userId" uuid,
 	"amount" numeric(10, 2) NOT NULL,
@@ -36,12 +35,12 @@ CREATE TABLE "expenses" (
 	"paymentMethodId" integer
 );
 --> statement-breakpoint
-CREATE TABLE "paymentMethod" (
+CREATE TABLE IF NOT EXISTS "paymentMethod" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(100) NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "userFinancialSummary" (
+CREATE TABLE IF NOT EXISTS "userFinancialSummary" (
 	"id" uuid PRIMARY KEY DEFAULT uuid_generate_v4() NOT NULL,
 	"userId" uuid NOT NULL,
 	"totalIncome" numeric(12, 2) DEFAULT '0' NOT NULL,
@@ -58,7 +57,7 @@ CREATE TABLE "userFinancialSummary" (
 	CONSTRAINT "userFinancialSummary_year_check" CHECK (year >= 2000)
 );
 --> statement-breakpoint
-CREATE TABLE "messages" (
+CREATE TABLE IF NOT EXISTS "messages" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"sender_id" uuid,
 	"receiver_id" uuid,
@@ -67,7 +66,7 @@ CREATE TABLE "messages" (
 	"sent_at" timestamp DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "friends" (
+CREATE TABLE IF NOT EXISTS "friends" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"user_id" uuid NOT NULL,
 	"friend_id" uuid NOT NULL,
@@ -75,7 +74,7 @@ CREATE TABLE "friends" (
 	CONSTRAINT "friends_user_id_friend_id_key" UNIQUE("user_id","friend_id")
 );
 --> statement-breakpoint
-CREATE TABLE "userPassphrases" (
+CREATE TABLE IF NOT EXISTS "userPassphrases" (
 	"userId" uuid PRIMARY KEY NOT NULL,
 	"cipherText" text NOT NULL,
 	"iv" text NOT NULL,
@@ -83,7 +82,7 @@ CREATE TABLE "userPassphrases" (
 	"updatedAt" timestamp DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "userKeys" (
+CREATE TABLE IF NOT EXISTS "userKeys" (
 	"userId" uuid PRIMARY KEY NOT NULL,
 	"publicKey" text NOT NULL,
 	"encryptedPrivateKey" text NOT NULL,
@@ -101,4 +100,3 @@ ALTER TABLE "friends" ADD CONSTRAINT "friends_friend_id_fkey" FOREIGN KEY ("frie
 ALTER TABLE "friends" ADD CONSTRAINT "friends_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "userPassphrases" ADD CONSTRAINT "userPassphrases_userId_fkey" FOREIGN KEY ("userId") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "userKeys" ADD CONSTRAINT "userKeys_userId_fkey" FOREIGN KEY ("userId") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;
-*/

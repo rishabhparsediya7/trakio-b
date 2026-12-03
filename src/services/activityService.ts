@@ -1,268 +1,127 @@
+import { and, desc, eq, gt, ne, or, sql } from "drizzle-orm"
 import { db } from "../db"
-import { activityLogs, users } from "../db/schema"
-import { eq, or, desc, sql, and } from "drizzle-orm"
+import { activityLogs, groupMembers, users } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
+import { getPeople } from "./peopleService"
 
-interface LogActivityParams {
-  userId: string // who performed the action
-  targetUserId?: string // affected user (for 1:1 splits)
-  groupId?: string // null for 1:1 activities
-  splitExpenseId?: string
-  action: string // expense_created, expense_updated, expense_deleted, settlement_created, member_added, member_removed
-  description: string // human-readable description
-  metadata?: Record<string, any> // additional details
+interface Activity {
+  userId: string // who did it
+  action: string // expense_created, expense_updated, expense_deleted, settlement_created, settlement_deleted, group_created, member_added, member_removed
+  description: string
+  groupId?: string | null // group entries are shown to every member
+  audience?: string[] // who else sees an entry that has no group
+  targetUserId?: string | null
+  splitExpenseId?: string | null
+  metadata?: Record<string, unknown>
+  push?: {
+    to: string[]
+    title: string
+    body: string
+    type: string
+    data?: Record<string, string>
+  }
 }
 
-interface NotifyParams {
-  recipientUserIds: string[] // users to notify (push + in-app)
-  title: string
-  body: string
-  data?: Record<string, string>
-  type: string
-  excludeUserId?: string // don't notify the actor
-}
+const visibleTo = (userId: string) =>
+  or(
+    eq(activityLogs.userId, userId),
+    eq(activityLogs.targetUserId, userId),
+    sql`${activityLogs.audience} @> ARRAY[${userId}]::uuid[]`,
+    sql`${activityLogs.groupId} IN (
+      SELECT ${groupMembers.groupId} FROM ${groupMembers} WHERE ${groupMembers.userId} = ${userId}
+    )`
+  )
 
 class ActivityService {
-  /**
-   * Log an activity and optionally send notifications
-   */
-  async logActivity(params: LogActivityParams) {
+  /** Records what happened. A failure here never undoes the action itself. */
+  async log({ push, audience, metadata, ...entry }: Activity) {
     try {
-      const [activity] = await db
-        .insert(activityLogs)
-        .values({
-          userId: params.userId,
-          targetUserId: params.targetUserId || null,
-          groupId: params.groupId || null,
-          splitExpenseId: params.splitExpenseId || null,
-          action: params.action,
-          description: params.description,
-          metadata: params.metadata ? JSON.stringify(params.metadata) : null,
-        })
-        .returning()
-
-      return { success: true, data: activity }
+      await db.insert(activityLogs).values({
+        ...entry,
+        audience: entry.groupId ? [] : [...new Set(audience ?? [])],
+        metadata: metadata ? JSON.stringify(metadata) : null,
+      })
     } catch (error) {
-      console.error("ActivityService.logActivity error:", error)
-      return {
-        success: false,
-        message:
-          error instanceof Error ? error.message : "Failed to log activity",
-      }
+      console.error("Activity log failed:", error)
     }
-  }
-
-  /**
-   * Log activity + send push notifications to relevant users
-   */
-  async logAndNotify(
-    activityParams: LogActivityParams,
-    notifyParams: NotifyParams
-  ) {
-    // Log the activity
-    const result = await this.logActivity(activityParams)
-
-    // Send push notifications
-    const recipients = notifyParams.recipientUserIds.filter(
-      (id) => id !== notifyParams.excludeUserId
+    if (!push) return
+    const recipients = new Set(push.to.filter((id) => id !== entry.userId))
+    await Promise.all(
+      [...recipients].map((id) =>
+        sendPushNotification(id, push.title, push.body, push.data, push.type, {
+          inbox: false,
+        })
+      )
     )
-
-    for (const recipientId of recipients) {
-      try {
-        await sendPushNotification(
-          recipientId,
-          notifyParams.title,
-          notifyParams.body,
-          notifyParams.data || {},
-          notifyParams.type
-        )
-      } catch (error) {
-        console.error(`Failed to send notification to ${recipientId}:`, error)
-      }
-    }
-
-    return result
   }
 
-  /**
-   * Get activity feed for a user (activities where they are actor or target)
-   */
-  async getUserActivityFeed(
+  /** Everything a person can see, newest first, optionally for one group. */
+  async getFeed(
     userId: string,
-    page: number = 1,
-    limit: number = 20
+    { groupId, limit, offset }: { groupId?: string; limit: number; offset: number }
   ) {
-    try {
-      const offset = (page - 1) * limit
-
-      const activities = await db
-        .select({
-          id: activityLogs.id,
-          userId: activityLogs.userId,
-          targetUserId: activityLogs.targetUserId,
-          groupId: activityLogs.groupId,
-          splitExpenseId: activityLogs.splitExpenseId,
-          action: activityLogs.action,
-          description: activityLogs.description,
-          metadata: activityLogs.metadata,
-          isRead: activityLogs.isRead,
-          createdAt: activityLogs.createdAt,
-          actorName: sql<string>`(SELECT "firstName" || ' ' || "lastName" FROM users WHERE id = ${activityLogs.userId})`,
-          actorProfilePicture: sql<string>`(SELECT "profilePicture" FROM users WHERE id = ${activityLogs.userId})`,
-        })
-        .from(activityLogs)
-        .where(
-          or(
-            eq(activityLogs.userId, userId),
-            eq(activityLogs.targetUserId, userId)
-          )
+    const [seen] = await db
+      .select({ at: users.activitySeenAt })
+      .from(users)
+      .where(eq(users.id, userId))
+    const rows = await db
+      .select({
+        id: activityLogs.id,
+        userId: activityLogs.userId,
+        groupId: activityLogs.groupId,
+        groupName: sql<
+          string | null
+        >`(SELECT name FROM groups WHERE id = ${activityLogs.groupId})`,
+        splitExpenseId: activityLogs.splitExpenseId,
+        action: activityLogs.action,
+        description: activityLogs.description,
+        metadata: activityLogs.metadata,
+        createdAt: activityLogs.createdAt,
+        isRead: sql<boolean>`${activityLogs.userId} = ${userId}
+          OR ${activityLogs.createdAt} <= COALESCE(${seen?.at ?? null}::timestamptz, '-infinity')`,
+      })
+      .from(activityLogs)
+      .where(
+        and(
+          visibleTo(userId),
+          groupId ? eq(activityLogs.groupId, groupId) : undefined
         )
-        .orderBy(desc(activityLogs.createdAt))
-        .limit(limit)
-        .offset(offset)
-
-      
-      console.log('activities', activities);
-
-      return { success: true, data: activities }
-    } catch (error) {
-      console.error("ActivityService.getUserActivityFeed error:", error)
-      return {
-        success: false,
-        message:
-          error instanceof Error
-            ? error.message
-            : "Failed to get activity feed",
-      }
-    }
+      )
+      .orderBy(desc(activityLogs.createdAt), desc(activityLogs.id))
+      .limit(limit)
+      .offset(offset)
+    const people = await getPeople(rows.map((row) => row.userId))
+    return rows.map((row) => ({
+      ...row,
+      metadata: row.metadata ? JSON.parse(row.metadata) : null,
+      actorName: people.get(row.userId)?.name ?? "Someone",
+      actorPhoto: people.get(row.userId)?.profilePicture ?? null,
+    }))
   }
 
-  /**
-   * Get activity feed for a specific group
-   */
-  async getGroupActivity(
-    groupId: string,
-    page: number = 1,
-    limit: number = 20
-  ) {
-    try {
-      const offset = (page - 1) * limit
-
-      const activities = await db
-        .select({
-          id: activityLogs.id,
-          userId: activityLogs.userId,
-          targetUserId: activityLogs.targetUserId,
-          groupId: activityLogs.groupId,
-          splitExpenseId: activityLogs.splitExpenseId,
-          action: activityLogs.action,
-          description: activityLogs.description,
-          metadata: activityLogs.metadata,
-          isRead: activityLogs.isRead,
-          createdAt: activityLogs.createdAt,
-          actorName: sql<string>`(SELECT "firstName" || ' ' || "lastName" FROM users WHERE id = ${activityLogs.userId})`,
-        })
-        .from(activityLogs)
-        .where(eq(activityLogs.groupId, groupId))
-        .orderBy(desc(activityLogs.createdAt))
-        .limit(limit)
-        .offset(offset)
-
-      return { success: true, data: activities }
-    } catch (error) {
-      console.error("ActivityService.getGroupActivity error:", error)
-      return {
-        success: false,
-        message:
-          error instanceof Error
-            ? error.message
-            : "Failed to get group activity",
-      }
-    }
-  }
-
-  /**
-   * Get all activity logs for a specific expense
-   */
-  async getExpenseActivity(splitExpenseId: string) {
-    try {
-      const activities = await db
-        .select({
-          id: activityLogs.id,
-          userId: activityLogs.userId,
-          action: activityLogs.action,
-          description: activityLogs.description,
-          metadata: activityLogs.metadata,
-          createdAt: activityLogs.createdAt,
-          actorName: sql<string>`(SELECT "firstName" || ' ' || "lastName" FROM users WHERE id = ${activityLogs.userId})`,
-        })
-        .from(activityLogs)
-        .where(eq(activityLogs.splitExpenseId, splitExpenseId))
-        .orderBy(desc(activityLogs.createdAt))
-
-      return { success: true, data: activities }
-    } catch (error) {
-      console.error("ActivityService.getExpenseActivity error:", error)
-      return {
-        success: false,
-        message:
-          error instanceof Error
-            ? error.message
-            : "Failed to get expense activity",
-      }
-    }
-  }
-
-  /**
-   * Mark an activity as read
-   */
-  async markAsRead(activityId: string) {
-    try {
-      await db
-        .update(activityLogs)
-        .set({ isRead: true })
-        .where(eq(activityLogs.id, activityId))
-
-      return { success: true, message: "Activity marked as read" }
-    } catch (error) {
-      console.error("ActivityService.markAsRead error:", error)
-      return {
-        success: false,
-        message:
-          error instanceof Error ? error.message : "Failed to mark as read",
-      }
-    }
-  }
-
-  /**
-   * Get unread activity count for a user
-   */
   async getUnreadCount(userId: string) {
-    try {
-      const result = await db
-        .select({
-          count: sql<number>`count(*)::int`,
-        })
-        .from(activityLogs)
-        .where(
-          and(
-            or(
-              eq(activityLogs.targetUserId, userId),
-              eq(activityLogs.userId, userId)
-            ),
-            eq(activityLogs.isRead, false)
+    const [row] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(activityLogs)
+      .innerJoin(users, eq(users.id, userId))
+      .where(
+        and(
+          visibleTo(userId),
+          ne(activityLogs.userId, userId),
+          or(
+            sql`${users.activitySeenAt} IS NULL`,
+            gt(activityLogs.createdAt, users.activitySeenAt)
           )
         )
+      )
+    return { count: row?.count ?? 0 }
+  }
 
-      return { success: true, data: { count: result[0]?.count || 0 } }
-    } catch (error) {
-      console.error("ActivityService.getUnreadCount error:", error)
-      return {
-        success: false,
-        message:
-          error instanceof Error ? error.message : "Failed to get unread count",
-      }
-    }
+  async markSeen(userId: string) {
+    await db
+      .update(users)
+      .set({ activitySeenAt: sql`now()` })
+      .where(eq(users.id, userId))
   }
 }
 

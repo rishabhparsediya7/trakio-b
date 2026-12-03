@@ -1,118 +1,56 @@
-import { Request, Response } from "express"
-import UsersService from "../services/usersService"
+import { body, query } from "express-validator"
 import MediaService from "../services/mediaService"
+import UsersService from "../services/usersService"
+import { handle, HttpError, validate } from "../utils/http"
 
-export const getUserById = async (req: Request, res: Response) => {
-  const userId = req?.userId
+export const getProfile = handle((req) => UsersService.getProfile(req.userId))
 
-  if (!userId) {
-    return res.status(400).json({ error: "Unauthorized User" })
-  }
+export const updateProfile = [
+  ...validate([
+    body("name")
+      .optional()
+      .isString()
+      .trim()
+      .isLength({ min: 1, max: 100 })
+      .withMessage("Name is required"),
+    body("phoneNumber")
+      .optional({ values: "null" })
+      .isString()
+      .isLength({ max: 15 })
+      .withMessage("Phone number is invalid"),
+  ]),
+  handle((req) => UsersService.updateProfile(req.userId, req.body)),
+]
 
-  const response = await UsersService.getUserById(userId)
-  if (response.success && response.user?.profilePicture) {
-    try {
-      response.user.profilePicture = await MediaService.getPresignedUrl(
-        response.user.profilePicture
-      )
-    } catch {
-      // R2 object not found — leave as-is
-    }
-  }
+export const uploadProfilePic = handle(async (req) => {
+  if (!req.file?.path) throw new HttpError(400, "No file uploaded")
+  const { key, url } = await MediaService.uploadProfilePicture(
+    req.userId,
+    req.file.path,
+    req.file.mimetype || "image/jpeg"
+  )
+  await UsersService.setProfilePicture(req.userId, key)
+  return { url }
+})
 
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+export const searchUsers = [
+  ...validate([
+    query("q")
+      .isString()
+      .trim()
+      .isLength({ min: 1, max: 150 })
+      .withMessage("Search query is required"),
+  ]),
+  handle((req) => UsersService.search(String(req.query.q), req.userId)),
+]
 
-export const getProfilePic = async (req: Request, res: Response) => {
-  try {
-    const userId = req?.userId
-
-    if (!userId) {
-      return res.status(401).json({ error: "Unauthorized User" })
-    }
-
-    const url = await MediaService.getProfilePictureUrl(userId)
-    res.json({ url })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-}
-
-export const uploadProfilePic = async (req: Request, res: Response) => {
-  try {
-    const userId = req?.userId
-
-    if (!userId) {
-      return res.status(401).json({ error: "Unauthorized User" })
-    }
-
-    const filePath = req.file?.path
-    if (!filePath) return res.status(400).json({ error: "No file uploaded" })
-
-    const { key, url } = await MediaService.uploadProfilePicture(
-      userId,
-      filePath,
-      req.file?.mimetype || "image/jpeg"
-    )
-
-    await UsersService.updateProfilePicture(userId, key)
-
-    res.json({ message: "Uploaded successfully", url })
-  } catch (err: any) {
-    res.status(500).json({ error: err.message })
-  }
-}
-
-export const updateProfile = async (req: Request, res: Response) => {
-  const userId = req?.userId
-
-  if (!userId) {
-    return res.status(400).json({ error: "Unauthorized User" })
-  }
-
-  const response = await UsersService.updateUser(userId, req.body)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
-
-export const searchUsers = async (req: Request, res: Response) => {
-  const userId = req?.userId
-  const query = req.query.q as string
-
-  if (!userId) {
-    return res.status(401).json({ error: "Unauthorized" })
-  }
-
-  if (!query) {
-    return res.status(400).json({ error: "Search query is required" })
-  }
-
-  const response = await UsersService.searchUsers(query, userId)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(500).json(response)
-  }
-}
-
-export const resolveContact = async (req: Request, res: Response) => {
-  const userId = req?.userId
-  if (!userId) {
-    return res.status(401).json({ error: "Unauthorized" })
-  }
-
-  const { name, email, phone } = req.body
-  const response = await UsersService.resolveContact({ name, email, phone })
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+export const resolveContact = [
+  ...validate([
+    body("email")
+      .isEmail()
+      .withMessage("Email is required to invite someone"),
+    body("name").optional().isString().isLength({ max: 100 }),
+    body("phone").optional().isString().isLength({ max: 15 }),
+  ]),
+  handle((req) => UsersService.resolveContact(req.userId, req.body)),
+]

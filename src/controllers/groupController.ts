@@ -1,173 +1,106 @@
-import { Request, Response } from "express"
-import GroupService from "../services/groupService"
+import { Request } from "express"
+import { body } from "express-validator"
 import GroupChatService from "../services/groupChatService"
-import ActivityService from "../services/activityService"
+import GroupService from "../services/groupService"
+import { isGroupCreator, isGroupMember } from "../utils/access"
+import { handle, HttpError, paging, validate } from "../utils/http"
 
-export const getGroupList = async (req: Request, res: Response) => {
-  const userId = (req as any).userId
-  const response = await GroupService.getGroupList(userId)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
+const requireMember = async (groupId: string, req: Request) => {
+  if (!(await isGroupMember(groupId, req.userId))) {
+    throw new HttpError(403, "Not allowed")
   }
 }
 
-export const getGroupDetails = async (req: Request, res: Response) => {
-  const groupId = req.params.id
-  const userId = (req as any).userId
-  const response = await GroupService.getGroupDetails(groupId, userId)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+const fields = [
+  body("description").optional({ values: "null" }).isString(),
+  body("image").optional({ values: "null" }).isString(),
+  body("type").optional().isString().isLength({ max: 20 }),
+  body("simplifyDebts").optional().isBoolean({ strict: true }),
+]
 
-export const createGroup = async (req: Request, res: Response) => {
-  const userId = (req as any).userId
-  const { name, members, description, image, type } = req.body
-  const response = await GroupService.createGroup(name, userId, members || [], {
-    description,
-    image,
-    type,
-  })
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+const people = [
+  body("members").isArray({ min: 1, max: 100 }).withMessage("Pick someone"),
+  body("members.*").isUUID().withMessage("Invalid member"),
+]
 
-export const addMembers = async (req: Request, res: Response) => {
-  const { groupId, members } = req.body
-  const response = await GroupService.addMembers(groupId, members)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+export const getGroupList = handle((req) => GroupService.list(req.userId))
 
-export const removeMembers = async (req: Request, res: Response) => {
-  const { groupId, members } = req.body
-  const response = await GroupService.removeMembers(groupId, members)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+export const getGroupDetails = handle(async (req) => {
+  await requireMember(req.params.id, req)
+  return GroupService.details(req.params.id, req.userId)
+})
 
-export const deleteGroup = async (req: Request, res: Response) => {
-  const { groupId } = req.body
-  const response = await GroupService.deleteGroup(groupId)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+export const createGroup = [
+  ...validate([
+    body("name")
+      .isString()
+      .trim()
+      .isLength({ min: 1, max: 100 })
+      .withMessage("Group name is required"),
+    body("members").optional().isArray({ max: 100 }),
+    body("members.*").isUUID().withMessage("Invalid member"),
+    ...fields,
+  ]),
+  handle((req) => GroupService.create(req.userId, req.body)),
+]
 
-export const updateGroupDetails = async (req: Request, res: Response) => {
-  const { groupId, name, description, image, type } = req.body
-  const response = await GroupService.updateGroupDetails(groupId, {
-    name,
-    description,
-    image,
-    type,
-  })
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+export const updateGroup = [
+  ...validate([
+    body("name")
+      .optional()
+      .isString()
+      .trim()
+      .isLength({ min: 1, max: 100 })
+      .withMessage("Group name is required"),
+    ...fields,
+  ]),
+  handle(async (req) => {
+    await requireMember(req.body.groupId, req)
+    return GroupService.update(req.body.groupId, req.body)
+  }),
+]
 
-export const getGroupMembers = async (req: Request, res: Response) => {
-  const groupId = req.params.id
-  const response = await GroupService.getGroupMembers(groupId)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+export const addMembers = [
+  ...validate(people),
+  handle(async (req) => {
+    const { groupId, members } = req.body
+    await requireMember(groupId, req)
+    await GroupService.addMembers(groupId, members, req.userId)
+  }),
+]
 
-export const getGroupActivityFeed = async (req: Request, res: Response) => {
-  const groupId = req.params.id
-  const page = parseInt(req.query.page as string) || 1
-  const limit = parseInt(req.query.limit as string) || 20
-  const response = await GroupService.getGroupActivityFeed(groupId, page, limit)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+export const removeMembers = [
+  ...validate(people),
+  handle(async (req) => {
+    const { groupId, members } = req.body
+    // The creator can remove anyone; other members can only remove themselves.
+    const onlySelf = members.every((id: string) => id === req.userId)
+    const allowed = onlySelf
+      ? await isGroupMember(groupId, req.userId)
+      : await isGroupCreator(groupId, req.userId)
+    if (!allowed) throw new HttpError(403, "Not allowed")
+    await GroupService.removeMembers(groupId, members, req.userId)
+  }),
+]
 
-export const getGroupMessages = async (req: Request, res: Response) => {
-  const groupId = req.params.id
-  const page = parseInt(req.query.page as string) || 1
-  const limit = parseInt(req.query.limit as string) || 50
-  const response = await GroupChatService.getGroupMessages(groupId, page, limit)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
+export const deleteGroup = handle(async (req) => {
+  if (!(await isGroupCreator(req.body.groupId, req.userId))) {
+    throw new HttpError(403, "Not allowed")
   }
-}
+  await GroupService.remove(req.body.groupId)
+})
 
-export const sendGroupMessage = async (req: Request, res: Response) => {
-  const groupId = req.params.id
-  const senderId = (req as any).userId
-  const { message } = req.body
-  const response = await GroupChatService.sendGroupMessage({
-    groupId,
-    senderId,
-    message,
-    messageType: "text",
-  })
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    const statusCode = (response as any).statusCode || 400
-    res.status(statusCode).json(response)
-  }
-}
+export const getGroupMessages = handle(async (req) => {
+  await requireMember(req.params.id, req)
+  const { limit, offset } = paging(req, 50)
+  return GroupChatService.getMessages(req.params.id, limit, offset)
+})
 
-export const getUserActivityFeed = async (req: Request, res: Response) => {
-  const userId = (req as any).userId
-  const page = parseInt(req.query.page as string) || 1
-  const limit = parseInt(req.query.limit as string) || 20
-  const response = await ActivityService.getUserActivityFeed(
-    userId,
-    page,
-    limit
-  )
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
-
-export const getUnreadActivityCount = async (req: Request, res: Response) => {
-  const userId = (req as any).userId
-  const response = await ActivityService.getUnreadCount(userId)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
-
-export const markActivityAsRead = async (req: Request, res: Response) => {
-  const { activityId } = req.body
-  const response = await ActivityService.markAsRead(activityId)
-  if (response.success) {
-    res.status(200).json(response)
-  } else {
-    res.status(400).json(response)
-  }
-}
+export const exportGroup = handle(async (req, res) => {
+  await requireMember(req.params.id, req)
+  const csv = await GroupService.exportCsv(req.params.id, req.userId)
+  res.setHeader("Content-Type", "text/csv; charset=utf-8")
+  res.setHeader("Content-Disposition", "attachment; filename=group.csv")
+  // The marker makes spreadsheet apps read it as UTF-8.
+  res.send("﻿" + csv)
+})

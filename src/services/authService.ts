@@ -1,12 +1,15 @@
-import jwt from "jsonwebtoken"
 import bcrypt from "bcrypt"
 import crypto from "crypto"
 import { sendSignupEmail, sendForgotPasswordEmail } from "../utils/sendMail"
 import { db } from "../db/index"
 import { users, otpTransactions, refreshTokens } from "../db/schema"
-import { eq, desc, and } from "drizzle-orm"
+import { eq, desc, and, isNull, gt } from "drizzle-orm"
+import {
+  signAccessToken,
+  signSignupToken,
+  verifySignupToken,
+} from "../utils/jwt"
 
-const JWT_SECRET = (process.env.JWT_SECRET as string) || "secret"
 // Short-lived access token (seconds). Default 15 minutes.
 const ACCESS_TOKEN_EXPIRY_SECONDS = parseInt(
   process.env.JWT_ACCESS_EXPIRY_SECONDS || "900"
@@ -16,6 +19,8 @@ const REFRESH_TOKEN_EXPIRY_DAYS = parseInt(
   process.env.JWT_REFRESH_EXPIRY_DAYS || "30"
 )
 
+const generateOtp = () => crypto.randomInt(100000, 1000000).toString()
+
 const hashToken = (token: string) =>
   crypto.createHash("sha256").update(token).digest("hex")
 
@@ -24,9 +29,7 @@ const hashToken = (token: string) =>
  * The refresh token is stored hashed so a DB leak can't be replayed.
  */
 async function issueTokens(userId: string) {
-  const token = jwt.sign({ userId }, JWT_SECRET, {
-    expiresIn: ACCESS_TOKEN_EXPIRY_SECONDS,
-  })
+  const token = signAccessToken(userId, ACCESS_TOKEN_EXPIRY_SECONDS)
   const refreshToken = crypto.randomBytes(48).toString("hex")
   const expiresAt = new Date(
     Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000
@@ -37,6 +40,58 @@ async function issueTokens(userId: string) {
     expiresAt: expiresAt.toISOString(),
   })
   return { token, refreshToken }
+}
+
+/** Ends every session a user has. */
+const revokeSessions = (userId: string) =>
+  db
+    .update(refreshTokens)
+    .set({ revokedAt: new Date().toISOString() })
+    .where(
+      and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt))
+    )
+
+/** Emails a signup code, at most once a minute per address. */
+async function sendSignupCode(email: string) {
+  const recent = await db
+    .select({ id: otpTransactions.id })
+    .from(otpTransactions)
+    .where(
+      and(
+        eq(otpTransactions.email, email),
+        eq(otpTransactions.context, "signup"),
+        eq(otpTransactions.isUsed, false),
+        gt(otpTransactions.createdAt, new Date(Date.now() - 60000).toISOString())
+      )
+    )
+    .limit(1)
+  if (recent.length > 0) return
+
+  const otp = generateOtp()
+  await sendSignupEmail({ email, otp })
+
+  const expiresAt = new Date()
+  expiresAt.setMinutes(
+    expiresAt.getMinutes() +
+      parseInt(String(process.env.OTP_EXPIRATION_MINUTES || 10))
+  )
+  // Only the newest code works.
+  await db
+    .update(otpTransactions)
+    .set({ isUsed: true })
+    .where(
+      and(
+        eq(otpTransactions.email, email),
+        eq(otpTransactions.context, "signup"),
+        eq(otpTransactions.isUsed, false)
+      )
+    )
+  await db.insert(otpTransactions).values({
+    email,
+    otp,
+    context: "signup",
+    expiresAt: expiresAt.toISOString(),
+  })
 }
 
 class AuthService {
@@ -56,72 +111,37 @@ class AuthService {
         .where(eq(users.email, email))
 
       const existing = isUserExist[0]
-      // A fully-registered account already owns this email.
-      if (existing && !existing.isPlaceholder) {
+      // A fully-registered account already owns this email. Unverified ones
+      // don't: whoever proves they own the address gets the account.
+      if (existing && !existing.isPlaceholder && existing.isEmailVerified) {
         return {
           success: false,
           message: "User already exists",
         }
       }
 
-      const otp = Math.floor(100000 + Math.random() * 900000).toString()
-      await sendSignupEmail({ email, otp })
-
-      let userId: string | undefined
-      if (existing && existing.isPlaceholder) {
-        // Claim the placeholder in place so accrued balances/expenses carry over.
-        await db
-          .update(users)
-          .set({
-            firstName,
-            lastName,
-            passwordHash,
-            provider: "email",
-            isPlaceholder: false,
-          })
-          .where(eq(users.id, existing.id))
-        userId = existing.id
-      } else {
-        const result = await db
-          .insert(users)
-          .values({
-            email,
-            firstName,
-            lastName,
-            passwordHash,
-            provider: "email",
-          })
-          .returning({ id: users.id })
-        userId = result[0]?.id
-      }
-
-      const expiresAt = new Date()
-      expiresAt.setMinutes(
-        expiresAt.getMinutes() +
-          parseInt(String(process.env.OTP_EXPIRATION_MINUTES || 10))
-      )
-
-      await db.insert(otpTransactions).values({
-        email,
-        otp,
-        context: "signup",
-        expiresAt: expiresAt.toISOString(),
-      })
-
-      const tokens = await issueTokens(userId as string)
+      // Nothing is created or claimed until the code is entered, and the code
+      // only works together with this token. So nobody can reserve someone
+      // else's email with a password of their own.
+      await sendSignupCode(email)
 
       return {
         success: true,
-        message: "User Entry created",
-        ...tokens,
-        userId,
+        message: "Verification code sent",
+        email,
+        signupToken: signSignupToken({
+          email,
+          firstName,
+          lastName,
+          passwordHash,
+        }),
       }
     } catch (error) {
       console.log("🚀 ~ AuthServices ~ singup ~ error:", error)
 
       return {
         success: false,
-        message: error,
+        message: "Something went wrong. Please try again.",
       }
     }
   }
@@ -140,8 +160,10 @@ class AuthService {
 
       if (isUserExist.length > 0) {
         const existing = isUserExist[0]
-        if (existing.isPlaceholder) {
-          // Claim the placeholder in place so accrued balances/expenses carry over.
+        if (existing.isPlaceholder || !existing.isEmailVerified) {
+          // Google proves ownership: claim the placeholder or unverified account
+          // in place, and drop any password or session set by someone else.
+          await revokeSessions(existing.id)
           await db
             .update(users)
             .set({
@@ -149,6 +171,7 @@ class AuthService {
               lastName,
               profilePicture,
               provider: "google",
+              passwordHash: "",
               isEmailVerified: true,
               isPlaceholder: false,
             })
@@ -224,6 +247,22 @@ class AuthService {
         }
       }
 
+      if (!user.isEmailVerified) {
+        await sendSignupCode(user.email)
+        return {
+          success: false,
+          code: "EMAIL_NOT_VERIFIED",
+          message: "Please verify your email",
+          email: user.email,
+          signupToken: signSignupToken({
+            email: user.email,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            passwordHash: user.passwordHash,
+          }),
+        }
+      }
+
       const tokens = await issueTokens(user.id)
 
       return {
@@ -244,11 +283,11 @@ class AuthService {
 
   async sendOTP(email: string) {
     try {
-      const otp = Math.floor(100000 + Math.random() * 900000).toString()
+      const otp = generateOtp()
 
       const rows = await db.select().from(users).where(eq(users.email, email))
 
-      if (rows.length === 0) {
+      if (rows.length === 0 || rows[0].isPlaceholder) {
         return { success: false, message: "User not found" }
       }
 
@@ -259,6 +298,18 @@ class AuthService {
         expiresAt.getMinutes() +
           parseInt(String(process.env.OTP_EXPIRATION_MINUTES || 10))
       )
+
+      // Only the newest code works.
+      await db
+        .update(otpTransactions)
+        .set({ isUsed: true })
+        .where(
+          and(
+            eq(otpTransactions.email, email),
+            eq(otpTransactions.context, "forgot_password"),
+            eq(otpTransactions.isUsed, false)
+          )
+        )
 
       await db.insert(otpTransactions).values({
         email,
@@ -272,7 +323,6 @@ class AuthService {
         success: true,
         email: user.email,
         message: "OTP sent successfully",
-        otp,
         otpExpiration: expiresAt,
       }
     } catch (error) {
@@ -281,7 +331,7 @@ class AuthService {
     }
   }
 
-  async verifyOTP(email: string, otp: string) {
+  async verifyOTP(email: string, otp: string, signupToken?: string) {
     try {
       const otpQuery = await db
         .select()
@@ -305,33 +355,77 @@ class AuthService {
         return { success: false, message: "OTP expired" }
       }
 
+      // A reset code only lets the user continue to the reset step: it is
+      // consumed there, and it must never sign anyone in.
+      if (otpRecord.context === "forgot_password") {
+        return { success: true, message: "OTP verified" }
+      }
+
+      const signup = verifySignupToken(signupToken)
+      if (!signup || signup.email !== email) {
+        return { success: false, message: "Please sign up again" }
+      }
+
       await db
         .update(otpTransactions)
         .set({ isUsed: true })
         .where(eq(otpTransactions.id, otpRecord.id))
 
-      const updateResult = await db
-        .update(users)
-        .set({ isEmailVerified: true })
+      const account = {
+        firstName: signup.firstName,
+        lastName: signup.lastName,
+        passwordHash: signup.passwordHash,
+        provider: "email",
+        isEmailVerified: true,
+        isPlaceholder: false,
+      }
+      const [existing] = await db
+        .select()
+        .from(users)
         .where(eq(users.email, email))
-        .returning({ id: users.id })
 
-      if (updateResult.length === 0) {
-        return { success: false, message: "User not found" }
+      let userId: string
+      if (!existing) {
+        const [created] = await db
+          .insert(users)
+          .values({ email, ...account })
+          .returning({ id: users.id })
+        userId = created.id
+      } else if (existing.isPlaceholder || !existing.isEmailVerified) {
+        // Claim in place so accrued balances/expenses carry over.
+        await db.update(users).set(account).where(eq(users.id, existing.id))
+        await revokeSessions(existing.id)
+        userId = existing.id
+      } else {
+        return { success: false, message: "User already exists" }
       }
 
-      const user = updateResult[0]
-
-      const tokens = await issueTokens(user.id)
+      const tokens = await issueTokens(userId)
 
       return {
         success: true,
         message: "Email verified successfully",
         ...tokens,
+        userId,
       }
     } catch (error) {
       console.log("🚀 ~ AuthServices ~ verifyOTP ~ error:", error)
       return { success: false, message: "Failed to verify OTP" }
+    }
+  }
+
+  /** Sends a new signup code to someone who holds a valid signup token. */
+  async resendSignupCode(email: string, signupToken: string) {
+    try {
+      const signup = verifySignupToken(signupToken)
+      if (!signup || signup.email !== email) {
+        return { success: false, message: "Please sign up again" }
+      }
+      await sendSignupCode(email)
+      return { success: true, message: "Verification code sent" }
+    } catch (error) {
+      console.log("🚀 ~ AuthServices ~ resendSignupCode ~ error:", error)
+      return { success: false, message: "Failed to send code" }
     }
   }
 
@@ -350,7 +444,10 @@ class AuthService {
       const userPasswordHash = result[0].passwordHash
       const isLoginProviderEmail = result[0].provider === "email"
 
-      if (isLoginProviderEmail && currentPassword) {
+      if (isLoginProviderEmail) {
+        if (!currentPassword) {
+          return { success: false, message: "Current password is required" }
+        }
         const isPasswordValid = await bcrypt.compare(
           currentPassword,
           userPasswordHash
@@ -406,15 +503,19 @@ class AuthService {
       const saltRounds = 10
       const passwordHash = await bcrypt.hash(newPassword, saltRounds)
 
+      // The emailed code also proves the user owns this address.
       const result = await db
         .update(users)
-        .set({ passwordHash })
-        .where(eq(users.email, email))
+        .set({ passwordHash, isEmailVerified: true })
+        .where(and(eq(users.email, email), eq(users.isPlaceholder, false)))
         .returning({ id: users.id })
 
       if (result.length === 0) {
         return { success: false, message: "User not found" }
       }
+
+      // End every existing session: a reset may be recovering a stolen account.
+      await revokeSessions(result[0].id)
 
       return { success: true, message: "Password reset successfully" }
     } catch (error) {
@@ -448,6 +549,14 @@ class AuthService {
       }
       if (new Date() > new Date(stored.expiresAt)) {
         return { success: false, message: "Refresh token expired" }
+      }
+
+      const [owner] = await db
+        .select({ isEmailVerified: users.isEmailVerified })
+        .from(users)
+        .where(eq(users.id, stored.userId))
+      if (!owner?.isEmailVerified) {
+        return { success: false, message: "Email not verified" }
       }
 
       // Rotate: revoke the used token and issue a fresh pair.

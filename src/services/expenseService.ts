@@ -1,615 +1,291 @@
-import { db } from "../db"
-import {
-  expenses,
-  category,
-  paymentMethod,
-  users,
-  userFinancialSummary,
-} from "../db/schema"
-import { eq, and, between, sql, desc, asc, sum } from "drizzle-orm"
+import { and, asc, eq, sql } from "drizzle-orm"
 import dayjs from "dayjs"
 import isoWeek from "dayjs/plugin/isoWeek"
-
-export type filterType =
-  | "week"
-  | "month"
-  | "year"
-  | "today"
-  | "custom"
-  | "category"
-  | "paymentMethod"
+import { db } from "../db"
+import {
+  category,
+  expenses,
+  paymentMethod,
+  userFinancialSummary,
+} from "../db/schema"
+import { HttpError } from "../utils/http"
 
 dayjs.extend(isoWeek)
-interface AddExpense {
-  userId: string
+
+export interface ExpenseInput {
   amount: number
   description: string
-  category: number
+  category?: number | string | null
   expenseDate?: string
-  paymentMethodId?: number
+  paymentMethod?: number | string | null
 }
 
+export interface ExpenseFilter {
+  filter?: string
+  startDate?: string
+  endDate?: string
+  categoryId?: string
+  paymentMethodId?: string
+  source?: string
+  sortBy?: string
+  sortOrder?: string
+  limit: number
+  offset: number
+}
+
+const toRow = (input: Partial<ExpenseInput>) => ({
+  amount:
+    input.amount === undefined ? undefined : Number(input.amount).toFixed(2),
+  description: input.description,
+  categoryId:
+    input.category === undefined ? undefined : Number(input.category) || null,
+  expenseDate: input.expenseDate,
+  paymentMethodId:
+    input.paymentMethod === undefined
+      ? undefined
+      : Number(input.paymentMethod) || null,
+})
+
+const dateRange = ({ filter, startDate, endDate }: ExpenseFilter) => {
+  const now = dayjs()
+  switch (filter) {
+    case "today":
+      return [now.startOf("day"), now.endOf("day")]
+    case "week":
+      return [now.startOf("isoWeek"), now.endOf("isoWeek")]
+    case "month":
+      return [now.startOf("month"), now.endOf("month")]
+    case "year":
+      return [now.startOf("year"), now.endOf("year")]
+    case "custom": {
+      const from = dayjs(startDate)
+      const to = dayjs(endDate)
+      if (!startDate || !endDate || !from.isValid() || !to.isValid()) {
+        throw new HttpError(400, "Pick a start and an end date")
+      }
+      return [from.startOf("day"), to.endOf("day")]
+    }
+    default:
+      return [dayjs(0), now.endOf("day")]
+  }
+}
+
+/**
+ * Everything a person spent: their own expenses and their share of splits. Both
+ * lists and totals read from here so they always agree.
+ */
+const spending = (userId: string) => sql`(
+  SELECT 'personal' AS kind, id, amount, description, "categoryId", "paymentMethodId",
+         "expenseDate", "createdAt", NULL::uuid AS "groupId"
+  FROM expenses WHERE "userId" = ${userId}
+  UNION ALL
+  SELECT 'split', e.id, p.amount_owed, e.description, e.category, NULL,
+         e.expense_date, e.created_at, e.group_id
+  FROM "splitExpenseParticipants" p JOIN "splitExpenses" e ON e.id = p.split_expense_id
+  WHERE p.user_id = ${userId} AND p.amount_owed > 0
+)`
+
 class ExpenseService {
-  // Add Expense
-  async addExpense({
-    userId,
-    amount,
-    category: categoryId,
-    description,
-    expenseDate,
-    paymentMethodId,
-  }: AddExpense) {
-    try {
-      // Insert expense
-      const [newExpense] = await db
-        .insert(expenses)
-        .values({
+  async add(userId: string, inputs: ExpenseInput[]) {
+    return db
+      .insert(expenses)
+      .values(
+        inputs.map((input) => ({
+          ...toRow(input),
+          amount: Number(input.amount).toFixed(2),
           userId,
-          amount: String(amount),
-          categoryId: categoryId || null,
-          description,
-          expenseDate: expenseDate || new Date().toISOString(),
-          paymentMethodId: paymentMethodId || null,
-        })
-        .returning()
-
-      return { success: true, data: newExpense }
-    } catch (error) {
-      console.log("🚀 ~ ExpenseService ~ addExpense ~ error:", error)
-      return { success: false, message: (error as Error).message }
-    }
-  }
-
-  // Bulk Add Expenses
-  async bulkAddExpenses(
-    userId: string,
-    expenseList: Omit<AddExpense, "userId">[]
-  ) {
-    try {
-      if (!expenseList || expenseList.length === 0) {
-        return { success: true, data: [] }
-      }
-
-      const valuesToInsert = expenseList.map((exp) => ({
-        userId,
-        amount: String(exp.amount),
-        categoryId: exp.category || null,
-        description: exp.description,
-        expenseDate: exp.expenseDate || new Date().toISOString(),
-        paymentMethodId: exp.paymentMethodId || null,
-      }))
-
-      const insertedExpenses = await db
-        .insert(expenses)
-        .values(valuesToInsert)
-        .returning()
-
-      return { success: true, data: insertedExpenses }
-    } catch (error) {
-      console.error("🚀 ~ ExpenseService ~ bulkAddExpenses ~ error:", error)
-      return { success: false, message: (error as Error).message }
-    }
-  }
-
-  // Get Expenses with filering
-  // pagination, sorting and custom date range
-  async getExpense({
-    userId,
-    filter,
-    categoryId = null,
-    paymentMethodId = null,
-    startDate,
-    endDate,
-    page,
-    limit,
-    sortBy,
-    sortOrder,
-  }: {
-    userId: string
-    filter?: filterType
-    categoryId?: string | null
-    paymentMethodId?: string | null
-    startDate?: string
-    endDate?: string
-    page: number
-    limit: number
-    sortBy: string
-    sortOrder: string
-  }) {
-    try {
-      let fromDate: string
-      let toDate: string
-
-      const now = dayjs()
-
-      switch (filter) {
-        case "week":
-          fromDate = now.startOf("isoWeek").toISOString()
-          toDate = now.endOf("isoWeek").toISOString()
-          break
-        case "month":
-          fromDate = now.startOf("month").toISOString()
-          toDate = now.endOf("month").toISOString()
-          break
-        case "year":
-          fromDate = now.startOf("year").toISOString()
-          toDate = now.endOf("year").toISOString()
-          break
-        case "today":
-          fromDate = now.startOf("day").toISOString()
-          toDate = now.endOf("day").toISOString()
-          break
-        case "custom":
-          if (!startDate || !endDate) {
-            throw new Error("Custom filter requires startDate and endDate")
-          }
-          fromDate = dayjs(startDate).startOf("day").toISOString()
-          toDate = dayjs(endDate).endOf("day").toISOString()
-          break
-        case "category":
-          if (!categoryId) {
-            throw new Error("Category filter requires categoryId")
-          }
-          fromDate = "1970-01-01T00:00:00.000Z"
-          toDate = now.endOf("day").toISOString()
-          break
-        case "paymentMethod":
-          if (!paymentMethodId) {
-            throw new Error("Payment Method filter requires paymentMethodId")
-          }
-          fromDate = "1970-01-01T00:00:00.000Z"
-          toDate = now.endOf("day").toISOString()
-          break
-        default:
-          fromDate = "1970-01-01T00:00:00.000Z"
-          toDate = now.endOf("day").toISOString()
-          break
-      }
-
-      const offset = (page - 1) * limit
-      const whereClauses = [
-        eq(expenses.userId, userId),
-        between(expenses.expenseDate, fromDate, toDate),
-      ]
-
-      if (categoryId) {
-        whereClauses.push(eq(expenses.categoryId, parseInt(categoryId)))
-      }
-
-      if (paymentMethodId) {
-        whereClauses.push(
-          eq(expenses.paymentMethodId, parseInt(paymentMethodId))
-        )
-      }
-
-      const allowedSortBy = ["expenseDate", "amount", "createdAt"]
-      const orderColumn =
-        allowedSortBy.includes(sortBy) && sortBy in expenses
-          ? expenses[sortBy as keyof typeof expenses]
-          : expenses.expenseDate
-
-      const orderDir = sortOrder.toLowerCase() === "asc" ? asc : desc
-
-      const [expenseList, totalSumResult] = await Promise.all([
-        db
-          .select({
-            id: expenses.id,
-            userId: expenses.userId,
-            amount: expenses.amount,
-            categoryId: expenses.categoryId,
-            description: expenses.description,
-            expenseDate: expenses.expenseDate,
-            createdAt: expenses.createdAt,
-            updatedAt: expenses.updatedAt,
-            paymentMethodId: expenses.paymentMethodId,
-            category: category.name,
-            paymentMethod: paymentMethod.name,
-          })
-          .from(expenses)
-          .leftJoin(category, eq(expenses.categoryId, category.id))
-          .leftJoin(
-            paymentMethod,
-            eq(expenses.paymentMethodId, paymentMethod.id)
-          )
-          .where(and(...whereClauses))
-          .orderBy(orderDir(orderColumn as any), desc(expenses.createdAt))
-          .limit(limit)
-          .offset(offset),
-        db
-          .select({ total: sum(expenses.amount) })
-          .from(expenses)
-          .where(and(...whereClauses)),
-      ])
-
-      return {
-        success: true,
-        data: expenseList,
-        total: totalSumResult[0]?.total || "0",
-        page,
-        limit,
-      }
-    } catch (error) {
-      console.error("Error fetching expenses:", error)
-      return { success: false, message: (error as Error).message }
-    }
-  }
-
-  // Update Expense
-  async updateExpense({
-    expenseId,
-    amount,
-    description,
-  }: {
-    expenseId: string
-    amount: number
-    description: string
-  }) {
-    try {
-      // Update expense
-      await db
-        .update(expenses)
-        .set({
-          amount: String(amount),
-          description,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(expenses.id, expenseId))
-
-      return { success: true, message: "Expense updated successfully." }
-    } catch (error) {
-      console.log("🚀 ~ ExpenseService ~ updateExpense ~ error:", error)
-      return { success: false, message: (error as Error).message }
-    }
-  }
-
-  // Delete Expense
-  async deleteExpense(expenseId: string) {
-    try {
-      await db.delete(expenses).where(eq(expenses.id, expenseId))
-
-      return { success: true, message: "Expense deleted successfully." }
-    } catch (error) {
-      console.log("🚀 ~ ExpenseService ~ deleteExpense ~ error:", error)
-      return { success: false, message: (error as Error).message }
-    }
-  }
-
-  // Get Expense Details
-  // Note: This method was previously using tables/columns not found in current schema.
-  // Refactoring to use the existing 'expenses' schema.
-  async getExpenseDetails(expenseId: string) {
-    try {
-      // Query expense details
-      const result = await db
-        .select({
-          id: expenses.id,
-          amount: expenses.amount,
-          description: expenses.description,
-          expenseDate: expenses.expenseDate,
-          paidByUser: sql<string>`${users.firstName} || ' ' || ${users.lastName}`,
-        })
-        .from(expenses)
-        .innerJoin(users, eq(expenses.userId, users.id))
-        .where(eq(expenses.id, expenseId))
-        .limit(1)
-
-      if (result.length === 0) {
-        return { success: false, message: "Expense not found" }
-      }
-
-      // Note: expenseSplits table is missing from current Drizzle schema.
-      // Returning empty splits for now to maintain API structure safely.
-      return {
-        success: true,
-        data: {
-          expense: result[0],
-          splits: [],
-        },
-      }
-    } catch (error) {
-      console.log("🚀 ~ ExpenseService ~ getExpenseDetails ~ error:", error)
-      return { success: false, message: (error as Error).message }
-    }
-  }
-
-  // Get Expenses by Dates
-  async getCurrentWeekChart(userId: string) {
-    try {
-      // 🗓️ Automatically get current week's Monday to Sunday
-      const startDate = dayjs().startOf("isoWeek").format("YYYY-MM-DD")
-      const endDate = dayjs().endOf("isoWeek").format("YYYY-MM-DD")
-
-      const results = await db.execute(sql`
-          WITH date_series AS (
-            SELECT generate_series(
-              ${startDate}::DATE,
-              ${endDate}::DATE,
-              '1 day'::INTERVAL
-            )::DATE AS "expenseDate"
-          )
-          SELECT 
-            ds."expenseDate"::TEXT as "expenseDate",
-            COALESCE(SUM(e."amount"), 0) AS totalamount
-          FROM date_series ds
-          LEFT JOIN expenses e 
-            ON ds."expenseDate" = DATE(e."expenseDate") 
-            AND e."userId" = ${userId}
-          GROUP BY ds."expenseDate"
-          ORDER BY ds."expenseDate";
-        `)
-
-      return { success: true, data: results.rows }
-    } catch (error) {
-      console.log("🚀 ~ getWeekChart ~ error:", error)
-      return { success: false, message: (error as Error).message }
-    }
-  }
-
-  // Get Expenses by Category
-  async getExpensByCategory(userId: string) {
-    try {
-      const results = await db.execute(sql`
-                WITH total AS (
-                  SELECT COALESCE(SUM("amount"), 0) AS total_amount
-                  FROM "expenses"
-                  WHERE "userId" = ${userId}
-                )
-                SELECT 
-                    cat."name",
-                    COALESCE(SUM(e."amount"), 0) AS amount,
-                    CASE 
-                        WHEN t.total_amount = 0 THEN 0
-                        ELSE ROUND(COALESCE(SUM(e."amount"), 0) * 100.0 / t.total_amount, 2)
-                    END AS percentage
-                FROM "category" cat
-                LEFT JOIN "expenses" e 
-                    ON cat."id" = e."categoryId" 
-                    AND e."userId" = ${userId}
-                CROSS JOIN total t
-                GROUP BY cat."id", cat."name", t.total_amount
-                ORDER BY cat."id" ASC;
-        `)
-      return { success: true, data: results.rows }
-    } catch (error) {
-      return { success: false, message: (error as Error).message }
-    }
-  }
-
-  async addOrUpdateBudgetForMonth({
-    userId,
-    budget,
-    month: targetMonth,
-    year: targetYear,
-  }: {
-    userId: string
-    budget?: number
-    month?: number
-    year?: number
-  }) {
-    try {
-      const month = targetMonth ?? parseInt(dayjs().format("MM"))
-      const year = targetYear ?? parseInt(dayjs().format("YYYY"))
-
-      await db
-        .insert(userFinancialSummary)
-        .values({
-          userId,
-          month,
-          year,
-          budget: budget ? String(budget) : null,
-        })
-        .onConflictDoUpdate({
-          target: [
-            userFinancialSummary.userId,
-            userFinancialSummary.month,
-            userFinancialSummary.year,
-          ],
-          set: { budget: budget ? String(budget) : null },
-        })
-
-      return {
-        success: true,
-        message: "Monthly budget updated successfully.",
-      }
-    } catch (error) {
-      console.error(
-        "Error in financeService (addOrUpdateBudgetForMonth):",
-        error
+        }))
       )
-      return {
-        success: false,
-        message: error instanceof Error ? error.message : "An error occurred",
-      }
+      .returning()
+  }
+
+  async update(id: string, userId: string, input: Partial<ExpenseInput>) {
+    const [updated] = await db
+      .update(expenses)
+      .set({ ...toRow(input), updatedAt: new Date().toISOString() })
+      .where(and(eq(expenses.id, id), eq(expenses.userId, userId)))
+      .returning()
+    if (!updated) throw new HttpError(404, "Expense not found")
+    return updated
+  }
+
+  async remove(id: string, userId: string) {
+    const deleted = await db
+      .delete(expenses)
+      .where(and(eq(expenses.id, id), eq(expenses.userId, userId)))
+      .returning({ id: expenses.id })
+    if (deleted.length === 0) throw new HttpError(404, "Expense not found")
+  }
+
+  async list(userId: string, options: ExpenseFilter) {
+    const [from, to] = dateRange(options)
+    const { source, categoryId, paymentMethodId } = options
+    const where = sql.join(
+      [
+        sql`s."expenseDate" BETWEEN ${from.toISOString()} AND ${to.toISOString()}`,
+        ...(source === "personal" || source === "split"
+          ? [sql`s.kind = ${source}`]
+          : []),
+        ...(Number(categoryId)
+          ? [sql`s."categoryId" = ${Number(categoryId)}`]
+          : []),
+        ...(Number(paymentMethodId)
+          ? [sql`s."paymentMethodId" = ${Number(paymentMethodId)}`]
+          : []),
+      ],
+      sql` AND `
+    )
+    const column =
+      options.sortBy === "amount"
+        ? sql`s.amount`
+        : options.sortBy === "createdAt"
+          ? sql`s."createdAt"`
+          : sql`s."expenseDate"`
+    const order = options.sortOrder?.toLowerCase() === "asc" ? sql`ASC` : sql`DESC`
+
+    const [{ rows }, { rows: totals }] = await Promise.all([
+      db.execute(sql`
+        SELECT s.*, c.name AS category, pm.name AS "paymentMethod", g.name AS "groupName"
+        FROM ${spending(userId)} s
+        LEFT JOIN category c ON c.id = s."categoryId"
+        LEFT JOIN "paymentMethod" pm ON pm.id = s."paymentMethodId"
+        LEFT JOIN groups g ON g.id = s."groupId"
+        WHERE ${where}
+        ORDER BY ${column} ${order}, s."createdAt" DESC, s.id
+        LIMIT ${options.limit} OFFSET ${options.offset}
+      `),
+      db.execute(sql`
+        SELECT COALESCE(SUM(s.amount), 0) AS total, COUNT(*)::int AS count
+        FROM ${spending(userId)} s WHERE ${where}
+      `),
+    ])
+    return {
+      expenses: rows as any[],
+      total: String(totals[0].total),
+      count: Number(totals[0].count),
     }
   }
 
-  async addOrUpdateIncomeForMonth({
-    userId,
-    income,
-    month: targetMonth,
-    year: targetYear,
-  }: {
-    userId: string
-    income?: number
-    month?: number
-    year?: number
-  }) {
-    try {
-      const month = targetMonth ?? parseInt(dayjs().format("MM"))
-      const year = targetYear ?? parseInt(dayjs().format("YYYY"))
+  /** One month of money: plan, spending, what's left, categories and latest. */
+  async summary(userId: string, month?: number, year?: number) {
+    const start = dayjs()
+      .year(year ?? dayjs().year())
+      .month((month ?? dayjs().month() + 1) - 1)
+      .startOf("month")
+    const inMonth = sql`s."expenseDate" >= ${start.toISOString()}
+      AND s."expenseDate" < ${start.add(1, "month").toISOString()}`
 
-      const incomeStr = income ? String(income) : null
-
-      await db
-        .insert(userFinancialSummary)
-        .values({
-          userId,
-          month,
-          year,
-          totalIncome: incomeStr || "0",
-        })
-        .onConflictDoUpdate({
-          target: [
-            userFinancialSummary.userId,
-            userFinancialSummary.month,
-            userFinancialSummary.year,
-          ],
-          set: { totalIncome: incomeStr || "0" },
-        })
-
-      const summary = await db
+    const [[plan], { rows: categories }, { rows: recent }] = await Promise.all([
+      db
         .select({
-          totalIncome: userFinancialSummary.totalIncome,
-          amountSpent: userFinancialSummary.amountSpent,
-        })
-        .from(userFinancialSummary)
-        .where(
-          and(
-            eq(userFinancialSummary.userId, userId),
-            eq(userFinancialSummary.month, month),
-            eq(userFinancialSummary.year, year)
-          )
-        )
-        .limit(1)
-
-      if (summary.length > 0) {
-        const totalIncome = parseFloat(summary[0].totalIncome || "0")
-        const amountSpent = parseFloat(summary[0].amountSpent || "0")
-        const amountSaved = totalIncome - amountSpent
-
-        await db
-          .update(userFinancialSummary)
-          .set({ amountSaved: String(amountSaved) })
-          .where(
-            and(
-              eq(userFinancialSummary.userId, userId),
-              eq(userFinancialSummary.month, month),
-              eq(userFinancialSummary.year, year)
-            )
-          )
-      }
-
-      return {
-        success: true,
-        message: "Monthly income updated successfully.",
-      }
-    } catch (error) {
-      console.error(
-        "Error in financeService (addOrUpdateIncomeForMonth):",
-        error
-      )
-      return {
-        success: false,
-        message: error instanceof Error ? error.message : "An error occurred",
-      }
-    }
-  }
-
-  // this will be only current month's summary
-  async getUserFinanceSummary({
-    userId,
-    month,
-    year,
-  }: {
-    userId: string
-    month?: number
-    year?: number
-  }) {
-    try {
-      const targetMonth = month ?? parseInt(dayjs().format("MM"))
-      const targetYear = year ?? parseInt(dayjs().format("YYYY"))
-
-      const financeSummary = await db
-        .select({
-          month: userFinancialSummary.month,
-          year: userFinancialSummary.year,
+          income: userFinancialSummary.totalIncome,
           budget: userFinancialSummary.budget,
-          totalIncome: userFinancialSummary.totalIncome,
-          amountSpent: userFinancialSummary.amountSpent,
-          amountSaved: userFinancialSummary.amountSaved,
         })
         .from(userFinancialSummary)
         .where(
           and(
             eq(userFinancialSummary.userId, userId),
-            eq(userFinancialSummary.month, targetMonth),
-            eq(userFinancialSummary.year, targetYear)
+            eq(userFinancialSummary.month, start.month() + 1),
+            eq(userFinancialSummary.year, start.year())
           )
+        ),
+      db.execute(sql`
+        WITH spent AS (
+          SELECT COALESCE(c.id, 0) AS id, SUM(s.amount) AS total,
+                 SUM(s.amount) FILTER (WHERE s.kind = 'personal') AS personal,
+                 SUM(s.amount) FILTER (WHERE s.kind = 'split') AS split
+          FROM ${spending(userId)} s LEFT JOIN category c ON c.id = s."categoryId"
+          WHERE ${inMonth} GROUP BY 1
+        ), every AS (
+          SELECT id, name FROM category UNION ALL SELECT 0, 'Uncategorised'
         )
-
-      return {
-        success: true,
-        data: financeSummary,
-      }
-    } catch (error) {
-      console.error("Error in financeService (getUserFinanceSummary):", error)
-      return {
-        success: false,
-        message: error instanceof Error ? error.message : "An error occurred",
-      }
+        SELECT every.id AS "categoryId", every.name,
+               COALESCE(spent.personal, 0)::float8 AS personal,
+               COALESCE(spent.split, 0)::float8 AS "splitShare",
+               COALESCE(spent.total, 0)::float8 AS amount,
+               COALESCE(ROUND(spent.total * 100 / NULLIF(SUM(spent.total) OVER (), 0), 2), 0)::float8 AS percentage
+        FROM every LEFT JOIN spent ON spent.id = every.id
+        WHERE every.id > 0 OR spent.total > 0
+        ORDER BY every.id = 0, every.id
+      `),
+      db.execute(sql`
+        SELECT s.*, c.name AS category, pm.name AS "paymentMethod", g.name AS "groupName"
+        FROM ${spending(userId)} s
+        LEFT JOIN category c ON c.id = s."categoryId"
+        LEFT JOIN "paymentMethod" pm ON pm.id = s."paymentMethodId"
+        LEFT JOIN groups g ON g.id = s."groupId"
+        ORDER BY s."expenseDate" DESC, s."createdAt" DESC LIMIT 5
+      `),
+    ])
+    const add = (key: "personal" | "splitShare") =>
+      (categories as any[]).reduce((sum, c) => sum + Math.round(c[key] * 100), 0)
+    const personal = add("personal")
+    const splitShare = add("splitShare")
+    const income = Number(plan?.income ?? 0)
+    const budget = plan?.budget == null ? null : Number(plan.budget)
+    const spent = (personal + splitShare) / 100
+    const round = (value: number) => Math.round(value * 100) / 100
+    return {
+      month: start.month() + 1,
+      year: start.year(),
+      income,
+      budget,
+      personal: personal / 100,
+      splitShare: splitShare / 100,
+      spent,
+      left: budget === null ? null : round(budget - spent),
+      saved: round(income - spent),
+      byCategory: categories,
+      recent,
     }
   }
 
-  // home page api to get current month's summary
-  // last 5 transactions
-  // budget, income and totalExpenses this month.
-  async getHomeSummary({ userId }: { userId: string }) {
-    try {
-      const month = parseInt(dayjs().format("MM"))
-      const year = parseInt(dayjs().format("YYYY"))
-
-      const [last5Transactions, financeSummary] = await Promise.all([
-        db
-          .select({
-            id: expenses.id,
-            amount: expenses.amount,
-            description: expenses.description,
-            expenseDate: expenses.expenseDate,
-            paymentMethodId: expenses.paymentMethodId,
-            category: category.name,
-            paymentMethod: paymentMethod.name,
-          })
-          .from(expenses)
-          .leftJoin(category, eq(expenses.categoryId, category.id))
-          .leftJoin(
-            paymentMethod,
-            eq(expenses.paymentMethodId, paymentMethod.id)
-          )
-          .where(eq(expenses.userId, userId))
-          .orderBy(desc(expenses.expenseDate))
-          .limit(5),
-        db
-          .select({
-            budget: userFinancialSummary.budget,
-            totalIncome: userFinancialSummary.totalIncome,
-            amountSpent: userFinancialSummary.amountSpent,
-            amountSaved: userFinancialSummary.amountSaved,
-          })
-          .from(userFinancialSummary)
-          .where(
-            and(
-              eq(userFinancialSummary.userId, userId),
-              eq(userFinancialSummary.month, month),
-              eq(userFinancialSummary.year, year)
-            )
-          )
-          .limit(1),
-      ])
-
-      return {
-        success: true,
-        data: {
-          last5Transactions,
-          financeSummary: financeSummary[0],
-        },
-      }
-    } catch (error) {
-      console.error("Error in financeService (getHomeSummary):", error)
-      return {
-        success: false,
-        message: error instanceof Error ? error.message : "An error occurred",
-      }
+  /** Sets this month's income, budget, or both. */
+  async setPlan(
+    userId: string,
+    plan: {
+      income?: number | null
+      budget?: number | null
+      month?: number
+      year?: number
     }
+  ) {
+    const text = (value: number | null) =>
+      value ? Number(value).toFixed(2) : null
+    const values = {
+      ...(plan.income !== undefined && {
+        totalIncome: text(plan.income) ?? "0",
+      }),
+      ...(plan.budget !== undefined && { budget: text(plan.budget) }),
+    }
+    if (Object.keys(values).length === 0) {
+      throw new HttpError(400, "Nothing to update")
+    }
+    await db
+      .insert(userFinancialSummary)
+      .values({
+        userId,
+        month: plan.month ?? dayjs().month() + 1,
+        year: plan.year ?? dayjs().year(),
+        ...values,
+      })
+      .onConflictDoUpdate({
+        target: [
+          userFinancialSummary.userId,
+          userFinancialSummary.month,
+          userFinancialSummary.year,
+        ],
+        set: values,
+      })
+  }
+
+  /** The choices for a new expense, so the app doesn't keep its own copy. */
+  async options() {
+    const [categories, paymentMethods] = await Promise.all([
+      db.select().from(category).orderBy(asc(category.id)),
+      db.select().from(paymentMethod).orderBy(asc(paymentMethod.id)),
+    ])
+    return { categories, paymentMethods }
   }
 }
 

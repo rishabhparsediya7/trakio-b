@@ -8,7 +8,9 @@ import authRouter from "./routes/authRouter"
 import groupRouter from "./routes/groupRouter"
 import expenseRouter from "./routes/expenseRouter"
 import chatRouter from "./routes/chatRouter"
-import splitExpenseRouter from "./routes/splitExpenseRouter"
+import splitRouter from "./routes/splitRouter"
+import friendRouter from "./routes/friendRouter"
+import activityRouter from "./routes/activityRouter"
 import notificationRouter from "./routes/notificationRouter"
 
 dotenv.config()
@@ -21,13 +23,28 @@ const PORT = process.env.PORT || 3000
 app.use(cors())
 app.use(express.json())
 
+// Postgres sends timestamps as "2026-12-03 10:00:00.12+00", which some phones
+// can't read. Every JSON reply sends them as ISO 8601 instead.
+const PG_TIMESTAMP =
+  /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}(:?\d{2})?)?$/
+app.set("json replacer", (_key: string, value: unknown) => {
+  if (typeof value !== "string" || !PG_TIMESTAMP.test(value)) return value
+  const iso = value
+    .replace(" ", "T")
+    .replace(/([+-]\d{2})(:?(\d{2}))?$/, (_m, h, _c, m) => `${h}:${m ?? "00"}`)
+  const date = new Date(/[+-]\d{2}:\d{2}$/.test(iso) ? iso : `${iso}Z`)
+  return Number.isNaN(date.getTime()) ? value : date.toISOString()
+})
+
 // Routes
 app.use("/api/auth", authRouter)
 app.use("/api/users", usersRouter)
 app.use("/api/group", groupRouter)
 app.use("/api/expense", expenseRouter)
 app.use("/api/chat", chatRouter)
-app.use("/api/split", splitExpenseRouter)
+app.use("/api/split", splitRouter)
+app.use("/api/friends", friendRouter)
+app.use("/api/activity", activityRouter)
 app.use("/api/notifications", notificationRouter)
 
 app.get("/", async (req, res) => {
