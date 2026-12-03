@@ -16,7 +16,7 @@ payments by `services/balanceService.ts`, and every screen reads from it.
 | GET | `/api/split/details/:id` | One expense with everyone's share and `canEdit`. |
 | PUT | `/api/split/:id` | Edit an expense (creator or payer). |
 | DELETE | `/api/split/:id` | Delete an expense (creator or payer). Payments stay, so the balance shifts back. |
-| GET | `/api/split/entries` | Expenses and payments in one list. `?groupId`, `?friendId`, `?search`, `?page`, `?limit`. Returns `{ entries, hasMore }`. |
+| GET | `/api/split/entries` | Expenses and payments in one list. `?groupId`, `?friendId`, `?search`, `?page`, `?limit`. Returns `{ entries, hasMore }`; each entry has `addedAt`, and with `friendId` also `theirShare`. |
 | POST | `/api/split/settle` | Record a payment with a friend: `{ friendId, groupId?, amount?, note? }`. No `groupId` covers everything between you; `groupId: null` only what is outside groups; no `amount` settles in full. Returns a `batchId`. |
 | DELETE | `/api/split/settle/:batchId` | Undo a settle-up. |
 | POST | `/api/split/remind` | Remind someone who owes you. Once a day per person. People who haven't joined yet get an email. |

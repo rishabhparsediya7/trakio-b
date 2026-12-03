@@ -62,7 +62,10 @@ export interface Entry {
   paidToName: string | null
   batchId: string | null
   yourShare: number
+  /** With a friend filter: their share of an expense. */
+  theirShare: number | null
   yourEffect: number
+  addedAt: string
 }
 
 const APP_URL = () => process.env.APP_INVITE_URL || "https://trakio.app"
@@ -233,11 +236,17 @@ class SplitService {
                x.split_type AS "splitType", x.paid_by AS "paidBy",
                NULL::uuid AS "paidTo", NULL::uuid AS "batchId",
                COALESCE((SELECT SUM(p.amount_owed) FROM "splitExpenseParticipants" p
-                 WHERE p.split_expense_id = x.id AND p.user_id = ${userId}), 0)::float8 AS "yourShare"
+                 WHERE p.split_expense_id = x.id AND p.user_id = ${userId}), 0)::float8 AS "yourShare",
+               ${
+                 friendId
+                   ? sql`COALESCE((SELECT SUM(p.amount_owed) FROM "splitExpenseParticipants" p
+                       WHERE p.split_expense_id = x.id AND p.user_id = ${friendId}), 0)::float8`
+                   : sql`NULL::float8`
+               } AS "theirShare"
         FROM "splitExpenses" x WHERE ${sql.join(expenseScope, sql` AND `)}
         UNION ALL
         SELECT 'payment', s.id, s.group_id, s.note, s.amount::float8, NULL,
-               s.settled_at, s.settled_at, NULL, s.payer_id, s.payee_id, s.batch_id, 0
+               s.settled_at, s.settled_at, NULL, s.payer_id, s.payee_id, s.batch_id, 0, NULL
         FROM settlements s WHERE ${sql.join(paymentScope, sql` AND `)}
       ) entry
       JOIN users payer ON payer.id = entry."paidBy"
@@ -256,6 +265,8 @@ class SplitService {
     `)
     return (rows as any[]).map(({ createdAt, ...row }) => ({
       ...row,
+      // When it was added, which is where it sits in a chat with a friend.
+      addedAt: createdAt,
       // What an expense did to your balance: lent above zero, borrowed below.
       yourEffect:
         row.kind === "payment"
