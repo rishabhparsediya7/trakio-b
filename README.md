@@ -1,0 +1,106 @@
+# Trakio API
+
+The server behind [Trakio](https://github.com/rishabhparsediya7/trakio-rn), a split-expense app with a personal money tracker built in. It handles accounts, friends, groups, splits and payments, the activity feed, encrypted chat, push and email, and personal spending with reports.
+
+The app's README explains the product and the screens. This one is about running and changing the server.
+
+- [Run it locally](#run-it-locally)
+- [How it is built](#how-it-is-built)
+- [The balance engine](#the-balance-engine)
+- [Database and migrations](#database-and-migrations)
+- [Working on it](#working-on-it)
+
+Every endpoint, and what replaced the old ones, is listed in [docs/api.md](docs/api.md). Deploying to a server with Docker is in [docs/deploy.md](docs/deploy.md).
+
+## Run it locally
+
+You need Node 22, Yarn and Docker.
+
+1. `yarn install`
+2. Create `.env` (git-ignored, never commit it) with the values below.
+3. `yarn db:up` starts Postgres 17 in Docker (container `trakio-db`, volume `trakio-pgdata`), using the `DB_*` values from `.env`.
+4. `yarn db:migrate` creates the tables. It also seeds categories and payment methods into an empty database.
+5. `yarn dev` runs the API with nodemon on `PORT`, reloading on change.
+6. Optional: `yarn seed:demo` fills **your** account (the only real account in the database, or the one you name with `--email you@example.com`) with demo friends, groups, splits, payments, personal expenses and a budget. `yarn seed:demo --reset` removes it all again. Demo users can't sign in.
+
+| Name | What it is |
+| --- | --- |
+| `PORT` | Port to listen on (the app expects `8000` locally) |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Postgres connection |
+| `DB_SSL` | `true` or `false`. Optional: without it, SSL is on for any host except localhost |
+| `JWT_SECRET` | Signs access and refresh tokens; the server refuses to start without it |
+| `JWT_ACCESS_EXPIRY_SECONDS`, `JWT_REFRESH_EXPIRY_DAYS` | Token lifetimes |
+| `GOOGLE_WEB_CLIENT_ID` | Verifies Google sign-in tokens |
+| `TRANSPORT_EMAIL`, `TRANSPORT_PASSWORD` | SMTP account for OTP, invite and reminder emails |
+| `OTP_EXPIRATION_MINUTES` | How long an OTP is valid |
+| `APP_INVITE_URL` | Link put in invite emails |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 for profile and group pictures |
+
+Push notifications also need `serviceAccountKey.json` (a Firebase service account) in the project root. It is git-ignored.
+
+| Script | What it does |
+| --- | --- |
+| `yarn dev` | API with reload |
+| `yarn build`, `yarn start` | Compile to `dist/` and run it |
+| `yarn db:up`, `yarn db:down` | Start or stop the Docker database |
+| `yarn db:generate` | Make a migration from changes in `src/db/schema` |
+| `yarn db:migrate` | Apply migrations |
+| `yarn db:studio` | Drizzle Studio, to browse the data |
+| `yarn seed:demo` | Demo data for one account (`--email`, `--reset`) |
+| `yarn lint`, `yarn format` | Prettier check or fix |
+
+`docker compose up -d app` runs the published API image next to the database, if you want everything in Docker.
+
+## How it is built
+
+Express 4, TypeScript (ESM), Drizzle ORM on Postgres, Socket.IO, Firebase Admin for push, Nodemailer, Puppeteer for PDF reports, Cloudflare R2 for pictures.
+
+```
+src/
+  index.ts        App setup, routes, JSON dates sent as ISO strings
+  socket.ts       Socket.IO: token check, 1:1 and group messages
+  routes/         One router per area: auth, users, friends, group, split, expense,
+                  activity, notifications, chat
+  controllers/    Thin: read the request, call a service, answer
+  services/       The logic. balanceService is the money engine; splitService,
+                  groupService, friendService, activityService, expenseService,
+                  reportService, authService, usersService, peopleService, ...
+  middlewares/    authenticate (JWT), rate limits for OTP and sign-in
+  utils/          http (handle, HttpError, validate, paging), money (paise helpers),
+                  jwt, access checks, the quick-add text parser
+  db/             Drizzle schema and migrations
+  templates/      The PDF report's HTML
+  views/          Pug email templates
+scripts/          seed-demo.ts
+docs/             api.md, deploy.md
+```
+
+- **Answers** from routes built on the shared helper are `{ success: true, data }` or `{ success: false, message }` with a 4xx status. Older routes (auth, chat keys) still have their own shapes.
+- **Auth:** email and password with OTP verification, Google sign-in, short-lived access tokens with refresh tokens, and password reset by OTP. The socket connects with the access token in `auth.token`.
+- **Socket events:** `send-message` / `receive-message` for 1:1 chat, `join-group` / `leave-group` and `send-group-message` / `receive-group-message` for groups. Messages are end-to-end encrypted on the phones; the server stores ciphertext and nonces only. Users upload a public key to `/api/chat/upload-key`. Someone who has never signed in has no key, and `/api/chat/get-user-keys/:id` answers 404 for them.
+- **Dates:** Drizzle returns timestamps as Postgres text, which Android can't parse, so a JSON replacer in `index.ts` turns them into ISO strings in every response.
+
+## The balance engine
+
+All money logic lives in `services/balanceService.ts`, and every screen reads from it.
+
+- **Balances are never stored.** They are worked out from expense shares minus payments, every time. Nothing can drift out of sync.
+- **All sums are in paise.** Amounts go in and out as rupees with two decimals, but every addition is done on integers (`utils/money.ts`). Splitting a total uses the same largest-remainder rounding as the app's preview.
+- **Payments are their own records** (`settlements`), not flags on an expense. A payment has an optional group and a batch id, so a settle-up across several groups can be undone in one go.
+- **Simplify debts** is a per-group setting. When it's on, a group's debts are reduced with a greedy match (biggest debtor pays biggest creditor), so it needs as few payments as possible.
+- **Per friend,** your balance is broken into parts: one per group, plus "just you two" for splits outside groups. Settling with no group covers all of them.
+- **Settle-up takes a Postgres advisory lock** on the pair of people, so a double tap can't record the same payment twice.
+- **People who haven't joined** are kept as placeholder users (found by email). Splits and balances work for them straight away, reminders go out by email, and signing up later with that email turns the placeholder into their real account with all its history.
+
+## Database and migrations
+
+- The schema is in `src/db/schema`. Change it there, then `yarn db:generate` and commit the generated SQL in `src/db/migrations`. Don't use `db:push` on shared databases.
+- `0008_split_first` is the big one: it made payments independent of expenses and added `groups.simplify_debts`, `splitExpenseParticipants.split_value`, `activityLogs.audience` and `users.activitySeenAt`. It kept every balance the same.
+- Some old columns are still in the schema but no longer used (`userBalances`, `groupBalances`, `splitExpenseParticipants.amount_paid/status/settled_at`, and others listed in `docs/api.md`). Drop them in a later migration, once production has run on this version for a while. The participant `status` field may come back for "no surprise debts" (see the app's roadmap), so check that before dropping it.
+
+## Working on it
+
+- **Branches:** every feature or fix starts from an up-to-date `main` on its own branch (`feat/...`, `fix/...`, `docs/...`) and goes back through a pull request.
+- **Commits:** `type(scope): summary`, at most four files per commit, one change per commit.
+- **Before a PR:** `npx tsc --noEmit` must pass. Test against the Docker database; never point a dev server or a script at production.
+- **Keep [docs/api.md](docs/api.md) in step** with the routes when you add or change one.

@@ -42,7 +42,7 @@
 			"response": []
 		},
 		{
-			"name": "2. Confirm Bulk Add",
+			"name": "2. Add the expenses",
 			"request": {
 				"method": "POST",
 				"header": [
@@ -54,7 +54,7 @@
 				],
 				"body": {
 					"mode": "raw",
-					"raw": "{\n    \"verifiedExpenses\": [\n        {\n            \"description\": \"Lunch\",\n            \"amount\": 200,\n            \"category\": 1\n        },\n        {\n            \"description\": \"Taxi\",\n            \"amount\": 150,\n            \"category\": 2\n        },\n        {\n            \"description\": \"Dinner\",\n            \"amount\": 500,\n            \"category\": 1\n        }\n    ]\n}",
+					"raw": "{\n    \"expenses\": [\n        {\n            \"description\": \"Lunch\",\n            \"amount\": 200,\n            \"category\": 1\n        },\n        {\n            \"description\": \"Taxi\",\n            \"amount\": 150,\n            \"category\": 2\n        },\n        {\n            \"description\": \"Dinner\",\n            \"amount\": 500,\n            \"category\": 1\n        }\n    ]\n}",
 					"options": {
 						"raw": {
 							"language": "json"
@@ -62,14 +62,14 @@
 					}
 				},
 				"url": {
-					"raw": "{{base_url}}/api/expense/bulk-add",
+					"raw": "{{base_url}}/api/expense/add",
 					"host": [
 						"{{base_url}}"
 					],
 					"path": [
 						"api",
 						"expense",
-						"bulk-add"
+						"add"
 					]
 				},
 				"description": "Step 2: Send the verified list (after user review) to be saved in the database."
