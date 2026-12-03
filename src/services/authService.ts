@@ -1,6 +1,7 @@
 import bcrypt from "bcrypt"
 import crypto from "crypto"
 import { sendSignupEmail, sendForgotPasswordEmail } from "../utils/sendMail"
+import FriendService from "./friendService"
 import { db } from "../db/index"
 import { users, otpTransactions, refreshTokens } from "../db/schema"
 import { eq, desc, and, isNull, gt } from "drizzle-orm"
@@ -61,7 +62,10 @@ async function sendSignupCode(email: string) {
         eq(otpTransactions.email, email),
         eq(otpTransactions.context, "signup"),
         eq(otpTransactions.isUsed, false),
-        gt(otpTransactions.createdAt, new Date(Date.now() - 60000).toISOString())
+        gt(
+          otpTransactions.createdAt,
+          new Date(Date.now() - 60000).toISOString()
+        )
       )
     )
     .limit(1)
@@ -93,6 +97,12 @@ async function sendSignupCode(email: string) {
     expiresAt: expiresAt.toISOString(),
   })
 }
+
+/** An invited person just joined: whoever invited them becomes a friend. */
+const welcomeInvited = (userId: string) =>
+  FriendService.acceptInvites(userId).catch((error) =>
+    console.error("Accepting invites failed:", error)
+  )
 
 class AuthService {
   async signup(
@@ -176,6 +186,7 @@ class AuthService {
               isPlaceholder: false,
             })
             .where(eq(users.id, existing.id))
+          if (existing.isPlaceholder) await welcomeInvited(existing.id)
         }
         const tokens = await issueTokens(existing.id)
 
@@ -395,6 +406,7 @@ class AuthService {
         // Claim in place so accrued balances/expenses carry over.
         await db.update(users).set(account).where(eq(users.id, existing.id))
         await revokeSessions(existing.id)
+        if (existing.isPlaceholder) await welcomeInvited(existing.id)
         userId = existing.id
       } else {
         return { success: false, message: "User already exists" }
