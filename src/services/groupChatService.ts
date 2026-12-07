@@ -1,7 +1,8 @@
 import { desc, eq } from "drizzle-orm"
 import { db } from "../db"
-import { groupMessages, users } from "../db/schema"
-import { getIO } from "../socket"
+import { groupMembers, groupMessages, groups, users } from "../db/schema"
+import { sendPushNotification } from "../firebaseAdmin"
+import { getIO, onlineUsers } from "../socket"
 import { isGroupMember } from "../utils/access"
 import { HttpError } from "../utils/http"
 import { getPeople } from "./peopleService"
@@ -57,6 +58,39 @@ class GroupChatService {
       )
     }
     await this.post(groupId, senderId, message, "text")
+    this.notifyAway(groupId, senderId, message).catch((error) =>
+      console.error("Group chat push failed:", error)
+    )
+  }
+
+  /** Pushes a message to members who aren't in the app right now. */
+  private async notifyAway(groupId: string, senderId: string, message: string) {
+    const [group] = await db
+      .select({ name: groups.name })
+      .from(groups)
+      .where(eq(groups.id, groupId))
+    const members = await db
+      .select({ userId: groupMembers.userId })
+      .from(groupMembers)
+      .where(eq(groupMembers.groupId, groupId))
+    const away = members
+      .map((m) => m.userId)
+      .filter((id) => id !== senderId && !onlineUsers.has(id))
+    if (!group || away.length === 0) return
+    const sender = (await getPeople([senderId])).get(senderId)?.name ?? "Someone"
+    const text = message.length > 120 ? `${message.slice(0, 117)}...` : message
+    await Promise.all(
+      away.map((id) =>
+        sendPushNotification(
+          id,
+          group.name,
+          `${sender}: ${text}`,
+          { groupId },
+          "group_chat",
+          { inbox: false }
+        )
+      )
+    )
   }
 
   /** A note about an expense, payment or member. Never blocks the action itself. */
