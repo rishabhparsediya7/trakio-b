@@ -1,6 +1,17 @@
-import { and, eq, or, sql } from "drizzle-orm"
+import { and, eq, isNull, or, sql } from "drizzle-orm"
 import { db } from "../db"
-import { users } from "../db/schema"
+import {
+  deviceTokens,
+  expenses,
+  friends,
+  notifications,
+  otpTransactions,
+  refreshTokens,
+  userBalances,
+  userFinancialSummary,
+  userPassphrases,
+  users,
+} from "../db/schema"
 import { HttpError } from "../utils/http"
 import { containing } from "../utils/text"
 import MediaService from "./mediaService"
@@ -60,6 +71,70 @@ class UsersService {
       .where(eq(users.id, userId))
   }
 
+  /**
+   * Deletes an account. Personal data goes: name, email, phone, photo,
+   * password, sessions, devices, friends, notifications and personal expenses.
+   * Splits, payments, groups and messages shared with other people stay, shown
+   * as "Deleted user", so everyone else's balances still add up.
+   */
+  async deleteAccount(userId: string) {
+    const [user] = await db
+      .select({
+        email: users.email,
+        deletedAt: users.deletedAt,
+        profilePicture: users.profilePicture,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+    if (!user || user.deletedAt) throw new HttpError(404, "User not found")
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({
+          firstName: "Deleted",
+          lastName: "user",
+          // Unique and undeliverable, so the old email can sign up afresh.
+          email: `deleted-${userId}@deleted.invalid`,
+          phoneNumber: null,
+          // Not a bcrypt hash, so no password can ever match it.
+          passwordHash: "!deleted",
+          profilePicture: null,
+          provider: null,
+          isEmailVerified: false,
+          isPremium: false,
+          deletedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(users.id, userId))
+      await tx.delete(refreshTokens).where(eq(refreshTokens.userId, userId))
+      await tx.delete(deviceTokens).where(eq(deviceTokens.userId, userId))
+      await tx.delete(notifications).where(eq(notifications.userId, userId))
+      await tx.delete(expenses).where(eq(expenses.userId, userId))
+      await tx
+        .delete(userFinancialSummary)
+        .where(eq(userFinancialSummary.userId, userId))
+      await tx.delete(userPassphrases).where(eq(userPassphrases.userId, userId))
+      await tx
+        .delete(userBalances)
+        .where(
+          or(eq(userBalances.userId, userId), eq(userBalances.friendId, userId))
+        )
+      await tx
+        .delete(friends)
+        .where(or(eq(friends.userId, userId), eq(friends.friendId, userId)))
+      await tx
+        .delete(otpTransactions)
+        .where(eq(otpTransactions.email, user.email))
+    })
+
+    if (user.profilePicture && !/^https?:/i.test(user.profilePicture)) {
+      await MediaService.deleteFile(user.profilePicture).catch((error) =>
+        console.error("Couldn't delete profile picture:", error)
+      )
+    }
+  }
+
   async setProfilePicture(userId: string, key: string) {
     await db
       .update(users)
@@ -83,6 +158,7 @@ class UsersService {
       .where(
         and(
           sql`${users.id} <> ${userId}`,
+          isNull(users.deletedAt),
           or(
             and(
               isKnown,

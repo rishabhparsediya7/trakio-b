@@ -1,4 +1,8 @@
-import { PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3"
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+} from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { r2Client, R2_BUCKET_NAME } from "../config/r2"
 import fs from "fs"
@@ -65,6 +69,12 @@ class MediaService {
     const url = await this.getPresignedUrl(key)
 
     return { key, url }
+  }
+
+  async deleteFile(key: string) {
+    await r2Client.send(
+      new DeleteObjectCommand({ Bucket: R2_BUCKET_NAME, Key: key })
+    )
   }
 
   /**

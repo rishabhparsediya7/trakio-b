@@ -1,6 +1,7 @@
 import express, { RequestHandler } from "express"
 import multer from "multer"
 import {
+  deleteAccount,
   getProfile,
   resolveContact,
   searchUsers,
@@ -15,6 +16,7 @@ const upload = multer({ dest: "uploads/" })
 userRouter.use(authenticateJWT)
 
 userRouter.get("/me", getProfile)
+userRouter.delete("/me", deleteAccount)
 userRouter.put("/update-profile", updateProfile)
 userRouter.post(
   "/upload-profile-pic",
