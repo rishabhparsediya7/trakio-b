@@ -5,14 +5,14 @@
 #   deploy/deploy.sh --migrate   also ship the builder image and run migrations
 #
 # Settings (environment variables):
-#   DEPLOY_HOST  ssh target            (default ubuntu@92.4.71.48)
+#   DEPLOY_HOST  ssh target            (default ubuntu@130.210.66.235)
 #   DEPLOY_KEY   ssh private key       (default ~/.ssh/oracle_trakio)
 #   SITE         public HTTPS hostname (default <server ip>.sslip.io)
 #
 # Images are built here because the free 1 GB VM is too small to build them.
 set -euo pipefail
 
-HOST=${DEPLOY_HOST:-ubuntu@92.4.71.48}
+HOST=${DEPLOY_HOST:-ubuntu@130.210.66.235}
 KEY=${DEPLOY_KEY:-$HOME/.ssh/oracle_trakio}
 IP=${HOST#*@}
 SITE=${SITE:-$IP.sslip.io}
@@ -44,6 +44,7 @@ remote "cd ~/trakio && [ -f .env ] || { umask 077; {
   echo DB_PASSWORD=\$(openssl rand -hex 24); echo JWT_SECRET=\$(openssl rand -hex 48)
   echo SITE=$SITE
   echo TRANSPORT_EMAIL=; echo TRANSPORT_PASSWORD=; echo GOOGLE_WEB_CLIENT_ID=
+  echo R2_ACCOUNT_ID=; echo R2_ACCESS_KEY_ID=; echo R2_SECRET_ACCESS_KEY=; echo R2_BUCKET_NAME=
 } > .env; echo 'Created ~/trakio/.env'; }"
 
 missing=$(remote 'cd ~/trakio
@@ -55,6 +56,12 @@ if [ -n "$missing" ]; then
   printf '\nThe server still needs:\n%s\nAdd them, then run this script again.\n' "$missing" >&2
   exit 1
 fi
+# Without these the API still runs; only profile photo uploads fail.
+no_r2=$(remote 'cd ~/trakio
+  for k in R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET_NAME; do
+    grep -q "^$k=." .env || printf " %s" "$k"
+  done')
+[ -z "$no_r2" ] || echo "Warning: profile photos won't upload until ~/trakio/.env has:$no_r2" >&2
 
 images=(trakio-api:latest)
 step "Building trakio-api:latest for $PLATFORM"

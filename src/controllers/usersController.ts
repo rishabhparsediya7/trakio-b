@@ -46,11 +46,13 @@ export const searchUsers = [
 
 export const resolveContact = [
   ...validate([
-    body("email")
-      .isEmail()
-      .withMessage("Email is required to invite someone"),
+    body("email").isEmail().withMessage("Email is required to invite someone"),
     body("name").optional().isString().isLength({ max: 100 }),
     body("phone").optional().isString().isLength({ max: 15 }),
   ]),
   handle((req) => UsersService.resolveContact(req.userId, req.body)),
 ]
+
+export const deleteAccount = handle((req) =>
+  UsersService.deleteAccount(req.userId)
+)

@@ -79,6 +79,29 @@ export const sendForgotPasswordEmail = async ({
   })
 }
 
+export const sendDeleteAccountEmail = ({
+  email,
+  otp,
+}: {
+  email: string
+  otp: string
+}) => {
+  const html = `
+    <div style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; max-width: 480px; margin: 0 auto; color: #16141F;">
+      <h2 style="color:#16141F;">Delete your Trakio account</h2>
+      <p style="font-size:16px;">Enter this code on the delete account page to confirm:</p>
+      <p style="font-size:32px; font-weight:700; letter-spacing:6px;">${escapeHtml(otp)}</p>
+      <p style="font-size:14px; color:#5A5668;">Deleting can't be undone. If you didn't ask for this, ignore this email and your account stays as it is.</p>
+    </div>`
+  return createTransporter().sendMail({
+    from: `Trakio <${process.env.TRANSPORT_EMAIL}>`,
+    to: email,
+    subject: "Your code to delete your Trakio account",
+    text: convert(html),
+    html,
+  })
+}
+
 /** A short message with one button. All values are user text, so escape them. */
 const sendNoteEmail = async (mail: {
   email: string

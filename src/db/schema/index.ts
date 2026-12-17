@@ -52,6 +52,9 @@ export const users = pgTable(
     isPlaceholder: boolean().default(false).notNull(),
     // When the person last opened their activity feed. Newer entries are unread.
     activitySeenAt: timestamp({ withTimezone: true, mode: "string" }),
+    // Set when the person deleted their account. The row stays, without their
+    // details, so splits and payments shared with others still add up.
+    deletedAt: timestamp({ withTimezone: true, mode: "string" }),
   },
   (table) => [unique("users_email_key").on(table.email)]
 )
