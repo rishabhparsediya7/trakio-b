@@ -1,5 +1,5 @@
 # HTTPS in front of the API. SITE comes from the server's .env, for example
-# 92.4.71.48.sslip.io; Caddy gets and renews the certificate itself.
+# 130.210.66.235.sslip.io; Caddy gets and renews the certificate itself.
 {$SITE} {
 	encode gzip
 	reverse_proxy api:8000
