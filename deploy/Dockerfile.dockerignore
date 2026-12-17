@@ -1,0 +1,10 @@
+# Used instead of the root .dockerignore when building deploy/Dockerfile,
+# because this build needs yarn.lock.
+node_modules
+dist
+.env*
+.git
+uploads
+downloads
+serviceAccountKey.json
+deploy
