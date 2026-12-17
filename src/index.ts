@@ -12,6 +12,9 @@ import splitRouter from "./routes/splitRouter"
 import friendRouter from "./routes/friendRouter"
 import activityRouter from "./routes/activityRouter"
 import notificationRouter from "./routes/notificationRouter"
+import accountRouter from "./routes/accountRouter"
+import path from "path"
+import { fileURLToPath } from "url"
 
 dotenv.config()
 
@@ -46,6 +49,13 @@ app.use("/api/split", splitRouter)
 app.use("/api/friends", friendRouter)
 app.use("/api/activity", activityRouter)
 app.use("/api/notifications", notificationRouter)
+app.use("/api/account", accountRouter)
+
+// The web page Google Play links to, for deleting an account without the app.
+const views = path.join(path.dirname(fileURLToPath(import.meta.url)), "views")
+app.get("/delete-account", (_req, res) => {
+  res.sendFile(path.join(views, "deleteAccount.html"))
+})
 
 app.get("/", async (req, res) => {
   res.status(200).json({ message: "Welcome to the Master Server" })
