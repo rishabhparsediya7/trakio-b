@@ -20,8 +20,9 @@ You need Node 22, Yarn and Docker.
 2. Create `.env` (git-ignored, never commit it) with the values below.
 3. `yarn db:up` starts Postgres 17 in Docker (container `trakio-db`, volume `trakio-pgdata`), using the `DB_*` values from `.env`.
 4. `yarn db:migrate` creates the tables. It also seeds categories and payment methods into an empty database.
-5. `yarn dev` runs the API with nodemon on `PORT`, reloading on change.
-6. Optional: `yarn seed:demo` fills **your** account (the only real account in the database, or the one you name with `--email you@example.com`) with demo friends, groups, splits, payments, personal expenses and a budget. `yarn seed:demo --reset` removes it all again. Demo users can't sign in.
+5. `yarn model:fetch` downloads the small model (34 MB) that guesses categories. Without it, guesses come from keywords only.
+6. `yarn dev` runs the API with nodemon on `PORT`, reloading on change.
+7. Optional: `yarn seed:demo` fills **your** account (the only real account in the database, or the one you name with `--email you@example.com`) with demo friends, groups, splits, payments, personal expenses and a budget. `yarn seed:demo --reset` removes it all again. Demo users can't sign in.
 
 | Name | What it is |
 | --- | --- |
@@ -35,6 +36,7 @@ You need Node 22, Yarn and Docker.
 | `OTP_EXPIRATION_MINUTES` | How long an OTP is valid |
 | `APP_INVITE_URL` | Link put in invite emails |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 for profile and group pictures |
+| `CATEGORY_MODEL` | Optional. `off` guesses categories from keywords only, without the model |
 
 Push notifications also need `serviceAccountKey.json` (a Firebase service account) in the project root. It is git-ignored.
 

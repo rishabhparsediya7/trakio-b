@@ -71,12 +71,13 @@ payments by `services/balanceService.ts`, and every screen reads from it.
 | --- | --- | --- |
 | GET | `/api/expense/summary` | One month: income, budget, personal spend, your share of splits, what's left, by category, latest five. `?month`, `?year`. |
 | GET | `/api/expense` | Spending list: personal expenses and your split shares (`kind`). `?filter`, `?startDate`, `?endDate`, `?categoryId`, `?paymentMethodId`, `?source=personal\|split`, `?sortBy`, `?sortOrder`, `?page`, `?limit`. |
-| POST | `/api/expense/add` | `{ expenses: [...] }`, one or many. |
+| POST | `/api/expense/add` | `{ expenses: [...] }`, one or many. Without a `category` the server picks one. `categoryPicked: true` means the person chose it, so the same note gets it next time (splits too). |
 | PUT | `/api/expense/:id` | Edit a personal expense. |
 | DELETE | `/api/expense/:id` | |
 | PUT | `/api/expense/plan` | `{ income?, budget?, month?, year? }` |
 | GET | `/api/expense/options` | Categories and payment methods. |
-| POST | `/api/expense/parse-text` | Quick add: text to drafts. |
+| POST | `/api/expense/guess-category` | `{ note }` gives `{ categoryId }`, or null when it isn't clear. |
+| POST | `/api/expense/parse-text` | Quick add: text to drafts, each with a category. |
 | GET | `/api/expense/generate-report` | PDF of the same list as `GET /api/expense`. |
 
 ## Chat keys
