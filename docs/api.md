@@ -69,12 +69,13 @@ payments by `services/balanceService.ts`, and every screen reads from it.
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/expense/summary` | One month: income, budget, personal spend, your share of splits, what's left, by category, latest five. `?month`, `?year`. |
+| GET | `/api/expense/summary` | One month: income, budget, reminders switch, personal spend, your share of splits, what's left, by category (with `limit` and `lastMonth`), latest five. `?month`, `?year`. |
 | GET | `/api/expense` | Spending list: personal expenses and your split shares (`kind`). `?filter`, `?startDate`, `?endDate`, `?categoryId`, `?paymentMethodId`, `?source=personal\|split`, `?sortBy`, `?sortOrder`, `?page`, `?limit`. |
 | POST | `/api/expense/add` | `{ expenses: [...] }`, one or many. Without a `category` the server picks one. `categoryPicked: true` means the person chose it, so the same note gets it next time (splits too). |
 | PUT | `/api/expense/:id` | Edit a personal expense. |
 | DELETE | `/api/expense/:id` | |
-| PUT | `/api/expense/plan` | `{ income?, budget?, month?, year? }` |
+| PUT | `/api/expense/plan` | `{ income?, budget?, reminders?, month?, year? }`. Income and budget carry over to later months until changed. |
+| PUT | `/api/expense/limits/:categoryId` | `{ amount }` a month for one category, until changed. `null` removes it. At 80% and when it runs out the person gets one push each a month (`type: budget`, `categoryId`). |
 | GET | `/api/expense/options` | Categories and payment methods. |
 | POST | `/api/expense/guess-category` | `{ note }` gives `{ categoryId }`, or null when it isn't clear. |
 | POST | `/api/expense/parse-text` | Quick add: text to drafts, each with a category. |
