@@ -1,6 +1,7 @@
 import { and, eq, isNull, or, sql } from "drizzle-orm"
 import { db } from "../db"
 import {
+  categoryChoices,
   deviceTokens,
   expenses,
   friends,
@@ -111,6 +112,7 @@ class UsersService {
       await tx.delete(deviceTokens).where(eq(deviceTokens.userId, userId))
       await tx.delete(notifications).where(eq(notifications.userId, userId))
       await tx.delete(expenses).where(eq(expenses.userId, userId))
+      await tx.delete(categoryChoices).where(eq(categoryChoices.userId, userId))
       await tx
         .delete(userFinancialSummary)
         .where(eq(userFinancialSummary.userId, userId))

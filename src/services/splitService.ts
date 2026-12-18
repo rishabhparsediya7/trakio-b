@@ -23,6 +23,7 @@ import { sendReminderEmail, sendSplitInviteEmail } from "../utils/sendMail"
 import { containing } from "../utils/text"
 import ActivityService from "./activityService"
 import { Executor, getPositions, Part, sumParts } from "./balanceService"
+import CategoryService from "./categoryService"
 import GroupChatService from "./groupChatService"
 import { getName, getPeople } from "./peopleService"
 
@@ -30,6 +31,8 @@ interface SplitInput {
   description: string
   totalAmount: number
   category?: number | null
+  /** The person chose the category, rather than leaving the guess. */
+  categoryPicked?: boolean
   expenseDate?: string
   paidBy: string
   splitType: SplitType
@@ -97,15 +100,19 @@ class SplitService {
 
   async create(userId: string, groupId: string | null, input: SplitInput) {
     const shares = await this.check(userId, groupId, input)
+    const category =
+      input.category ||
+      (await CategoryService.resolve(userId, input.description))
     const expense = await db.transaction(async (tx) => {
       const [created] = await tx
         .insert(splitExpenses)
-        .values({ ...this.columns(input), createdBy: userId, groupId })
+        .values({ ...this.columns(input), category, createdBy: userId, groupId })
         .returning()
       await this.saveShares(tx, created.id, input, shares)
       return created
     })
 
+    await this.learn(userId, input)
     const ids = input.participants.map((p) => p.userId)
     await this.announce("created", userId, expense, ids)
     this.inviteNewPeople(userId, input.description, ids).catch((error) =>
@@ -132,6 +139,7 @@ class SplitService {
       return updated
     })
 
+    await this.learn(userId, input)
     await this.announce("updated", userId, expense, [
       ...before.participants.map((p) => p.userId),
       before.paidBy,
@@ -470,6 +478,12 @@ class SplitService {
       throw new HttpError(400, "Split it with at least one other person")
     }
     return shares
+  }
+
+  private async learn(userId: string, input: SplitInput) {
+    if (input.categoryPicked && input.category) {
+      await CategoryService.remember(userId, input.description, input.category)
+    }
   }
 
   private columns(input: SplitInput) {
