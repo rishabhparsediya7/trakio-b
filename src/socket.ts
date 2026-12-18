@@ -12,6 +12,17 @@ import { verifyAccessToken } from "./utils/jwt"
 let io: Server
 export const onlineUsers = new Map<string, string>()
 
+/**
+ * True when the user has the given chat open right now ("friend:<id>" or
+ * "group:<id>"). The app reports this, so a message to someone who is in the
+ * app but somewhere else still gets a push.
+ */
+export function isViewing(userId: string, chat: string) {
+  const socketId = onlineUsers.get(userId)
+  if (!socketId || !io) return false
+  return io.sockets.sockets.get(socketId)?.data.viewing === chat
+}
+
 interface MessagePayload {
   receiverId: string
   message: string
@@ -71,6 +82,14 @@ export function initSocket(server: any) {
     }
     joinGroups()
 
+    // Which chat this socket has on screen, or null.
+    socket.on("viewing", (chat: unknown) => {
+      socket.data.viewing =
+        typeof chat === "string" && /^(friend|group):[0-9a-f-]{36}$/i.test(chat)
+          ? chat
+          : null
+    })
+
     socket.on(
       "send-message",
       async (payload: MessagePayload) => {
@@ -101,7 +120,6 @@ export function initSocket(server: any) {
           })
 
           const receiverSocketId = onlineUsers.get(receiverId)
-          console.log("🚀 ~ initSocket ~ receiverSocketId:", receiverSocketId)
           if (receiverSocketId) {
             io.to(receiverSocketId).emit("receive-message", {
               senderId,
@@ -109,11 +127,10 @@ export function initSocket(server: any) {
               nonce,
               senderPublicKey,
             })
-            console.log(`📤 Message sent to ${receiverId}`)
-          } else {
-            console.log(
-              `📴 Receiver ${receiverId} is offline, sending push notification`
-            )
+          }
+          // Push unless the receiver is looking at this chat. Being in the
+          // app on another screen still needs one.
+          if (!isViewing(receiverId, `friend:${senderId}`)) {
             // Get sender name for the notification
             const senderResult = await db
               .select({

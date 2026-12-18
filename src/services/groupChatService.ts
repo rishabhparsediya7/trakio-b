@@ -2,7 +2,7 @@ import { desc, eq } from "drizzle-orm"
 import { db } from "../db"
 import { groupMembers, groupMessages, groups, users } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
-import { getIO, onlineUsers } from "../socket"
+import { getIO, isViewing } from "../socket"
 import { isGroupMember } from "../utils/access"
 import { HttpError } from "../utils/http"
 import { getPeople } from "./peopleService"
@@ -63,7 +63,7 @@ class GroupChatService {
     )
   }
 
-  /** Pushes a message to members who aren't in the app right now. */
+  /** Pushes a message to members who don't have this group's chat open. */
   private async notifyAway(groupId: string, senderId: string, message: string) {
     const [group] = await db
       .select({ name: groups.name })
@@ -75,7 +75,7 @@ class GroupChatService {
       .where(eq(groupMembers.groupId, groupId))
     const away = members
       .map((m) => m.userId)
-      .filter((id) => id !== senderId && !onlineUsers.has(id))
+      .filter((id) => id !== senderId && !isViewing(id, `group:${groupId}`))
     if (!group || away.length === 0) return
     const sender = (await getPeople([senderId])).get(senderId)?.name ?? "Someone"
     const text = message.length > 120 ? `${message.slice(0, 117)}...` : message
