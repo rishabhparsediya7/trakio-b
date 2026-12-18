@@ -13,6 +13,7 @@ import friendRouter from "./routes/friendRouter"
 import activityRouter from "./routes/activityRouter"
 import notificationRouter from "./routes/notificationRouter"
 import accountRouter from "./routes/accountRouter"
+import { warmUpModel } from "./category/model"
 import path from "path"
 import { fileURLToPath } from "url"
 
@@ -67,4 +68,5 @@ socketModule.initSocket(httpServer)
 // Start server
 httpServer.listen(PORT, () => {
   console.log(`🚀 Server running at http://localhost:${PORT}`)
+  warmUpModel()
 })

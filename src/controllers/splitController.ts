@@ -33,6 +33,7 @@ const splitFields = [
     .isInt({ min: 1 })
     .toInt()
     .withMessage("Invalid category"),
+  body("categoryPicked").optional().isBoolean({ strict: true }),
   body("expenseDate")
     .optional({ values: "falsy" })
     .isISO8601()

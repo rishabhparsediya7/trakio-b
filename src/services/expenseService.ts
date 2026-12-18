@@ -3,12 +3,12 @@ import dayjs from "dayjs"
 import isoWeek from "dayjs/plugin/isoWeek"
 import { db } from "../db"
 import {
-  category,
   expenses,
   paymentMethod,
   userFinancialSummary,
 } from "../db/schema"
 import { HttpError } from "../utils/http"
+import CategoryService from "./categoryService"
 
 dayjs.extend(isoWeek)
 
@@ -16,6 +16,8 @@ export interface ExpenseInput {
   amount: number
   description: string
   category?: number | string | null
+  /** The person chose the category, rather than leaving the guess. */
+  categoryPicked?: boolean
   expenseDate?: string
   paymentMethod?: number | string | null
 }
@@ -87,16 +89,19 @@ const spending = (userId: string) => sql`(
 
 class ExpenseService {
   async add(userId: string, inputs: ExpenseInput[]) {
-    return db
-      .insert(expenses)
-      .values(
-        inputs.map((input) => ({
-          ...toRow(input),
-          amount: Number(input.amount).toFixed(2),
-          userId,
-        }))
-      )
-      .returning()
+    const rows = await Promise.all(
+      inputs.map(async (input) => ({
+        ...toRow(input),
+        amount: Number(input.amount).toFixed(2),
+        categoryId:
+          Number(input.category) ||
+          (await CategoryService.resolve(userId, input.description)),
+        userId,
+      }))
+    )
+    const added = await db.insert(expenses).values(rows).returning()
+    for (const input of inputs) await this.learn(userId, input)
+    return added
   }
 
   async update(id: string, userId: string, input: Partial<ExpenseInput>) {
@@ -106,7 +111,18 @@ class ExpenseService {
       .where(and(eq(expenses.id, id), eq(expenses.userId, userId)))
       .returning()
     if (!updated) throw new HttpError(404, "Expense not found")
+    await this.learn(userId, {
+      ...input,
+      description: updated.description ?? undefined,
+    })
     return updated
+  }
+
+  private async learn(userId: string, input: Partial<ExpenseInput>) {
+    const { categoryPicked, category, description } = input
+    if (categoryPicked && Number(category) && description) {
+      await CategoryService.remember(userId, description, Number(category))
+    }
   }
 
   async remove(id: string, userId: string) {
@@ -282,7 +298,7 @@ class ExpenseService {
   /** The choices for a new expense, so the app doesn't keep its own copy. */
   async options() {
     const [categories, paymentMethods] = await Promise.all([
-      db.select().from(category).orderBy(asc(category.id)),
+      CategoryService.list(),
       db.select().from(paymentMethod).orderBy(asc(paymentMethod.id)),
     ])
     return { categories, paymentMethods }

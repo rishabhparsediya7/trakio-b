@@ -36,18 +36,22 @@ export const parseRawTextToDrafts = (text: string): DraftExpense[] => {
         }
       }
 
+      // "yesterday" is a day, not part of the name.
+      const date = new Date()
+      if (/\byesterday\b/i.test(line)) date.setDate(date.getDate() - 1)
+
       // 2. Extract description (Name)
       let description = line
         .replace(/[0-9.,$₹:\-\\|/_]/g, "") // Remove numbers, currency symbols, and separators (:, -, |, etc.)
-        .replace(/\b(spent|on|for|at|paid)\b/gi, "") // Remove filler words
+        .replace(/\b(spent|on|for|at|paid|today|yesterday)\b/gi, "") // Remove filler words
         .replace(/\s+/g, " ") // Replace multiple spaces with a single space
         .trim()
 
       return description && amount !== null && !isNaN(amount)
         ? {
-            description,
+            description: description[0].toUpperCase() + description.slice(1),
             amount: Number(amount),
-            expenseDate: new Date().toISOString(),
+            expenseDate: date.toISOString(),
           }
         : null
     })

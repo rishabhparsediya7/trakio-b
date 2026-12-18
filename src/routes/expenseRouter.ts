@@ -6,6 +6,7 @@ import {
   getOptions,
   getReport,
   getSummary,
+  guessCategory,
   parseText,
   setPlan,
   updateExpense,
@@ -19,6 +20,7 @@ expenseRouter.use(authenticateJWT)
 expenseRouter.get("/", getExpenses)
 expenseRouter.post("/add", addExpenses)
 expenseRouter.post("/parse-text", parseText)
+expenseRouter.post("/guess-category", guessCategory)
 expenseRouter.get("/options", getOptions)
 expenseRouter.get("/summary", getSummary)
 expenseRouter.put("/plan", setPlan)
