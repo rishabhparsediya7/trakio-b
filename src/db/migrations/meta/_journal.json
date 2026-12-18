@@ -78,6 +78,13 @@
       "when": 1797631836708,
       "tag": "0010_ten_categories",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797632604411,
+      "tag": "0011_category_limits",
+      "breakpoints": true
     }
   ]
 }

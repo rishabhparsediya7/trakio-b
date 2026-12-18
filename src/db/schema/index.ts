@@ -48,6 +48,8 @@ export const users = pgTable(
     profilePicture: text(),
     provider: text(),
     isPremium: boolean().default(false).notNull(),
+    // A push at 80% of a limit and when it runs out. Switched in My money.
+    budgetReminders: boolean().default(true).notNull(),
     // True for invited-but-not-registered users (created when someone splits
     // with a person who isn't on the app yet). Claimed on signup.
     isPlaceholder: boolean().default(false).notNull(),
@@ -122,6 +124,52 @@ export const categoryChoices = pgTable(
       columns: [table.categoryId],
       foreignColumns: [category.id],
       name: "categoryChoices_category_id_fkey",
+    }).onDelete("cascade"),
+  ]
+)
+
+/** What someone plans to spend on a category, every month until changed. */
+export const categoryLimits = pgTable(
+  "categoryLimits",
+  {
+    userId: uuid("user_id").notNull(),
+    categoryId: integer("category_id").notNull(),
+    amount: numeric({ precision: 12, scale: 2 }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.categoryId] }),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "categoryLimits_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.categoryId],
+      foreignColumns: [category.id],
+      name: "categoryLimits_category_id_fkey",
+    }).onDelete("cascade"),
+  ]
+)
+
+/** How far each limit got in a month, so nobody is reminded twice. */
+export const budgetReminders = pgTable(
+  "budgetReminders",
+  {
+    userId: uuid("user_id").notNull(),
+    // 0 is the overall budget.
+    categoryId: integer("category_id").notNull(),
+    month: varchar({ length: 7 }).notNull(), // "2026-12"
+    level: smallint().notNull(), // 0, 80 or 100
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.categoryId, table.month] }),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "budgetReminders_user_id_fkey",
     }).onDelete("cascade"),
   ]
 )
