@@ -1,5 +1,6 @@
 import { Request } from "express"
 import { body, param, query, ValidationChain } from "express-validator"
+import CategoryService from "../services/categoryService"
 import ExpenseService from "../services/expenseService"
 import { createExpenseReport } from "../services/reportService"
 import { parseRawTextToDrafts } from "../utils/expenseParser"
@@ -25,6 +26,7 @@ const expenseFields = (prefix = "", edit = false) => {
       .isLength({ min: 1, max: 200 })
       .withMessage("Description is required"),
     id("category"),
+    body(prefix + "categoryPicked").optional().isBoolean({ strict: true }),
     id("paymentMethod"),
     body(prefix + "expenseDate")
       .optional({ values: "falsy" })
@@ -71,11 +73,13 @@ export const addExpenses = [
 export const updateExpense = [
   ...validate([expenseId, ...expenseFields("", true)]),
   handle((req) => {
-    const { amount, description, category, expenseDate, paymentMethod } = req.body
+    const { amount, description, category, categoryPicked } = req.body
+    const { expenseDate, paymentMethod } = req.body
     return ExpenseService.update(req.params.id, req.userId, {
       amount,
       description,
       category,
+      categoryPicked,
       expenseDate,
       paymentMethod,
     })
@@ -125,8 +129,29 @@ export const parseText = handle(async (req) => {
   if (typeof rawText !== "string" || !rawText.trim()) {
     throw new HttpError(400, "Raw text is required")
   }
-  return parseRawTextToDrafts(rawText)
+  return Promise.all(
+    parseRawTextToDrafts(rawText)
+      .slice(0, 100)
+      .map(async (draft) => ({
+        ...draft,
+        category: await CategoryService.resolve(req.userId, draft.description),
+      }))
+  )
 })
+
+/** The category a note is probably about, or null when it isn't clear. */
+export const guessCategory = [
+  ...validate([
+    body("note")
+      .isString()
+      .trim()
+      .isLength({ min: 1, max: 200 })
+      .withMessage("What was it for?"),
+  ]),
+  handle(async (req) => ({
+    categoryId: await CategoryService.guess(req.userId, req.body.note),
+  })),
+]
 
 export const getReport = handle(async (req, res) => {
   const pdf = await createExpenseReport(req.userId, filters(req))
