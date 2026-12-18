@@ -9,7 +9,8 @@ import { category, categoryChoices } from "../db/schema"
 const PATIENCE = 1500
 const MAX_REMEMBERED = 500
 
-const order = (name: string) => {
+/** Where a category sits in every list. Unknown names go before Others. */
+export const categoryOrder = (name: string) => {
   const at = (CATEGORIES as readonly string[]).indexOf(name)
   return at < 0 ? CATEGORIES.length - 1.5 : at
 }
@@ -36,7 +37,9 @@ class CategoryService {
   /** Every category, in the order the app shows them. */
   async list() {
     const rows = await db.select().from(category)
-    return rows.sort((a, b) => order(a.name) - order(b.name) || a.id - b.id)
+    return rows.sort(
+      (a, b) => categoryOrder(a.name) - categoryOrder(b.name) || a.id - b.id
+    )
   }
 
   /**
