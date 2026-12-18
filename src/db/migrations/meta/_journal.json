@@ -71,6 +71,13 @@
       "when": 1797543140343,
       "tag": "0009_deleted_users",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797631836708,
+      "tag": "0010_ten_categories",
+      "breakpoints": true
     }
   ]
 }

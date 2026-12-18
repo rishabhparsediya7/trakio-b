@@ -10,6 +10,7 @@ import {
   foreignKey,
   numeric,
   integer,
+  primaryKey,
   check,
   smallint,
   index,
@@ -95,6 +96,33 @@ export const expenses = pgTable(
       name: "fk_category",
     }).onDelete("cascade"),
     index("expenses_user_date_idx").on(table.userId, table.expenseDate),
+  ]
+)
+
+/** Categories people picked by hand, so the same note gets the same one again. */
+export const categoryChoices = pgTable(
+  "categoryChoices",
+  {
+    userId: uuid("user_id").notNull(),
+    // Lower case, without digits and punctuation. See noteKey.
+    note: varchar({ length: 200 }).notNull(),
+    categoryId: integer("category_id").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.note] }),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "categoryChoices_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.categoryId],
+      foreignColumns: [category.id],
+      name: "categoryChoices_category_id_fkey",
+    }).onDelete("cascade"),
   ]
 )
 
