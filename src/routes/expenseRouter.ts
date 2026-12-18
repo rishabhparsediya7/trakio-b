@@ -8,6 +8,7 @@ import {
   getSummary,
   guessCategory,
   parseText,
+  setLimit,
   setPlan,
   updateExpense,
 } from "../controllers/expenseController"
@@ -24,6 +25,7 @@ expenseRouter.post("/guess-category", guessCategory)
 expenseRouter.get("/options", getOptions)
 expenseRouter.get("/summary", getSummary)
 expenseRouter.put("/plan", setPlan)
+expenseRouter.put("/limits/:categoryId", setLimit)
 expenseRouter.get("/generate-report", getReport)
 expenseRouter.put("/:id", updateExpense)
 expenseRouter.delete("/:id", deleteExpense)
