@@ -1,16 +1,11 @@
 import { and, asc, eq, sql } from "drizzle-orm"
-import dayjs from "dayjs"
-import isoWeek from "dayjs/plugin/isoWeek"
 import { db } from "../db"
-import {
-  expenses,
-  paymentMethod,
-  userFinancialSummary,
-} from "../db/schema"
+import { expenses, paymentMethod } from "../db/schema"
 import { HttpError } from "../utils/http"
-import CategoryService from "./categoryService"
-
-dayjs.extend(isoWeek)
+import { at, monthStart, now } from "../utils/time"
+import BudgetService from "./budgetService"
+import CategoryService, { categoryOrder } from "./categoryService"
+import { spending } from "./spending"
 
 export interface ExpenseInput {
   amount: number
@@ -49,43 +44,28 @@ const toRow = (input: Partial<ExpenseInput>) => ({
 })
 
 const dateRange = ({ filter, startDate, endDate }: ExpenseFilter) => {
-  const now = dayjs()
+  const today = now()
   switch (filter) {
     case "today":
-      return [now.startOf("day"), now.endOf("day")]
+      return [today.startOf("day"), today.endOf("day")]
     case "week":
-      return [now.startOf("isoWeek"), now.endOf("isoWeek")]
+      return [today.startOf("isoWeek"), today.endOf("isoWeek")]
     case "month":
-      return [now.startOf("month"), now.endOf("month")]
+      return [today.startOf("month"), today.endOf("month")]
     case "year":
-      return [now.startOf("year"), now.endOf("year")]
+      return [today.startOf("year"), today.endOf("year")]
     case "custom": {
-      const from = dayjs(startDate)
-      const to = dayjs(endDate)
-      if (!startDate || !endDate || !from.isValid() || !to.isValid()) {
+      const from = at(startDate ?? "")
+      const to = at(endDate ?? "")
+      if (!from.isValid() || !to.isValid()) {
         throw new HttpError(400, "Pick a start and an end date")
       }
       return [from.startOf("day"), to.endOf("day")]
     }
     default:
-      return [dayjs(0), now.endOf("day")]
+      return [at(new Date(0).toISOString()), today.endOf("day")]
   }
 }
-
-/**
- * Everything a person spent: their own expenses and their share of splits. Both
- * lists and totals read from here so they always agree.
- */
-const spending = (userId: string) => sql`(
-  SELECT 'personal' AS kind, id, amount, description, "categoryId", "paymentMethodId",
-         "expenseDate", "createdAt", NULL::uuid AS "groupId"
-  FROM expenses WHERE "userId" = ${userId}
-  UNION ALL
-  SELECT 'split', e.id, p.amount_owed, e.description, e.category, NULL,
-         e.expense_date, e.created_at, e.group_id
-  FROM "splitExpenseParticipants" p JOIN "splitExpenses" e ON e.id = p.split_expense_id
-  WHERE p.user_id = ${userId} AND p.amount_owed > 0
-)`
 
 class ExpenseService {
   async add(userId: string, inputs: ExpenseInput[]) {
@@ -101,6 +81,7 @@ class ExpenseService {
     )
     const added = await db.insert(expenses).values(rows).returning()
     for (const input of inputs) await this.learn(userId, input)
+    this.checkBudget(userId, added)
     return added
   }
 
@@ -115,7 +96,16 @@ class ExpenseService {
       ...input,
       description: updated.description ?? undefined,
     })
+    this.checkBudget(userId, [updated])
     return updated
+  }
+
+  /** Runs on its own, so saving doesn't wait for a reminder. */
+  private checkBudget(userId: string, saved: (typeof expenses.$inferSelect)[]) {
+    BudgetService.check(userId, {
+      categories: saved.map((expense) => expense.categoryId),
+      dates: saved.map((expense) => expense.expenseDate ?? undefined),
+    })
   }
 
   private async learn(userId: string, input: Partial<ExpenseInput>) {
@@ -144,7 +134,9 @@ class ExpenseService {
           : []),
         ...(Number(categoryId)
           ? [sql`s."categoryId" = ${Number(categoryId)}`]
-          : []),
+          : categoryId === "0" // what the summary calls Uncategorised
+            ? [sql`s."categoryId" IS NULL`]
+            : []),
         ...(Number(paymentMethodId)
           ? [sql`s."paymentMethodId" = ${Number(paymentMethodId)}`]
           : []),
@@ -184,61 +176,58 @@ class ExpenseService {
 
   /** One month of money: plan, spending, what's left, categories and latest. */
   async summary(userId: string, month?: number, year?: number) {
-    const start = dayjs()
-      .year(year ?? dayjs().year())
-      .month((month ?? dayjs().month() + 1) - 1)
-      .startOf("month")
-    const inMonth = sql`s."expenseDate" >= ${start.toISOString()}
-      AND s."expenseDate" < ${start.add(1, "month").toISOString()}`
+    const start = monthStart(month, year)
+    const before = start.subtract(1, "month")
+    const within = (from: typeof start) => sql`s."expenseDate" >= ${from.toISOString()}
+      AND s."expenseDate" < ${from.add(1, "month").toISOString()}`
 
-    const [[plan], { rows: categories }, { rows: recent }] = await Promise.all([
-      db
-        .select({
-          income: userFinancialSummary.totalIncome,
-          budget: userFinancialSummary.budget,
-        })
-        .from(userFinancialSummary)
-        .where(
-          and(
-            eq(userFinancialSummary.userId, userId),
-            eq(userFinancialSummary.month, start.month() + 1),
-            eq(userFinancialSummary.year, start.year())
+    const [plan, limits, reminders, { rows: totals }, { rows: recent }] =
+      await Promise.all([
+        BudgetService.planFor(userId, start.month() + 1, start.year()),
+        BudgetService.limitsOf(userId),
+        BudgetService.remindersOn(userId),
+        db.execute(sql`
+          WITH spent AS (
+            SELECT COALESCE(c.id, 0) AS id, SUM(s.amount) AS total,
+                   SUM(s.amount) FILTER (WHERE s.kind = 'personal') AS personal,
+                   SUM(s.amount) FILTER (WHERE s.kind = 'split') AS split
+            FROM ${spending(userId)} s LEFT JOIN category c ON c.id = s."categoryId"
+            WHERE ${within(start)} GROUP BY 1
+          ), earlier AS (
+            SELECT s."categoryId" AS id, SUM(s.amount) AS total
+            FROM ${spending(userId)} s WHERE ${within(before)} GROUP BY 1
+          ), every AS (
+            SELECT id, name FROM category UNION ALL SELECT 0, 'Uncategorised'
           )
-        ),
-      db.execute(sql`
-        WITH spent AS (
-          SELECT COALESCE(c.id, 0) AS id, SUM(s.amount) AS total,
-                 SUM(s.amount) FILTER (WHERE s.kind = 'personal') AS personal,
-                 SUM(s.amount) FILTER (WHERE s.kind = 'split') AS split
-          FROM ${spending(userId)} s LEFT JOIN category c ON c.id = s."categoryId"
-          WHERE ${inMonth} GROUP BY 1
-        ), every AS (
-          SELECT id, name FROM category UNION ALL SELECT 0, 'Uncategorised'
-        )
-        SELECT every.id AS "categoryId", every.name,
-               COALESCE(spent.personal, 0)::float8 AS personal,
-               COALESCE(spent.split, 0)::float8 AS "splitShare",
-               COALESCE(spent.total, 0)::float8 AS amount,
-               COALESCE(ROUND(spent.total * 100 / NULLIF(SUM(spent.total) OVER (), 0), 2), 0)::float8 AS percentage
-        FROM every LEFT JOIN spent ON spent.id = every.id
-        WHERE every.id > 0 OR spent.total > 0
-        ORDER BY every.id = 0, every.id
-      `),
-      db.execute(sql`
-        SELECT s.*, c.name AS category, pm.name AS "paymentMethod", g.name AS "groupName"
-        FROM ${spending(userId)} s
-        LEFT JOIN category c ON c.id = s."categoryId"
-        LEFT JOIN "paymentMethod" pm ON pm.id = s."paymentMethodId"
-        LEFT JOIN groups g ON g.id = s."groupId"
-        ORDER BY s."expenseDate" DESC, s."createdAt" DESC LIMIT 5
-      `),
-    ])
+          SELECT every.id AS "categoryId", every.name,
+                 COALESCE(spent.personal, 0)::float8 AS personal,
+                 COALESCE(spent.split, 0)::float8 AS "splitShare",
+                 COALESCE(spent.total, 0)::float8 AS amount,
+                 COALESCE(earlier.total, 0)::float8 AS "lastMonth",
+                 COALESCE(ROUND(spent.total * 100 / NULLIF(SUM(spent.total) OVER (), 0), 2), 0)::float8 AS percentage
+          FROM every LEFT JOIN spent ON spent.id = every.id
+          LEFT JOIN earlier ON earlier.id = every.id
+          WHERE every.id > 0 OR spent.total > 0
+        `),
+        db.execute(sql`
+          SELECT s.*, c.name AS category, pm.name AS "paymentMethod", g.name AS "groupName"
+          FROM ${spending(userId)} s
+          LEFT JOIN category c ON c.id = s."categoryId"
+          LEFT JOIN "paymentMethod" pm ON pm.id = s."paymentMethodId"
+          LEFT JOIN groups g ON g.id = s."groupId"
+          ORDER BY s."expenseDate" DESC, s."createdAt" DESC LIMIT 5
+        `),
+      ])
+    const place = (row: any) =>
+      row.categoryId ? categoryOrder(row.name) : Infinity
+    const categories = (totals as any[])
+      .map((row) => ({ ...row, limit: limits.get(row.categoryId) ?? null }))
+      .sort((a, b) => place(a) - place(b))
     const add = (key: "personal" | "splitShare") =>
-      (categories as any[]).reduce((sum, c) => sum + Math.round(c[key] * 100), 0)
+      categories.reduce((sum, c) => sum + Math.round(c[key] * 100), 0)
     const personal = add("personal")
     const splitShare = add("splitShare")
-    const income = Number(plan?.income ?? 0)
-    const budget = plan?.budget == null ? null : Number(plan.budget)
+    const { income, budget } = plan
     const spent = (personal + splitShare) / 100
     const round = (value: number) => Math.round(value * 100) / 100
     return {
@@ -246,6 +235,7 @@ class ExpenseService {
       year: start.year(),
       income,
       budget,
+      reminders,
       personal: personal / 100,
       splitShare: splitShare / 100,
       spent,
@@ -254,45 +244,6 @@ class ExpenseService {
       byCategory: categories,
       recent,
     }
-  }
-
-  /** Sets this month's income, budget, or both. */
-  async setPlan(
-    userId: string,
-    plan: {
-      income?: number | null
-      budget?: number | null
-      month?: number
-      year?: number
-    }
-  ) {
-    const text = (value: number | null) =>
-      value ? Number(value).toFixed(2) : null
-    const values = {
-      ...(plan.income !== undefined && {
-        totalIncome: text(plan.income) ?? "0",
-      }),
-      ...(plan.budget !== undefined && { budget: text(plan.budget) }),
-    }
-    if (Object.keys(values).length === 0) {
-      throw new HttpError(400, "Nothing to update")
-    }
-    await db
-      .insert(userFinancialSummary)
-      .values({
-        userId,
-        month: plan.month ?? dayjs().month() + 1,
-        year: plan.year ?? dayjs().year(),
-        ...values,
-      })
-      .onConflictDoUpdate({
-        target: [
-          userFinancialSummary.userId,
-          userFinancialSummary.month,
-          userFinancialSummary.year,
-        ],
-        set: values,
-      })
   }
 
   /** The choices for a new expense, so the app doesn't keep its own copy. */

@@ -3,6 +3,7 @@ import path from "path"
 import puppeteer from "puppeteer"
 import { fileURLToPath } from "url"
 import { escapeHtml } from "../utils/text"
+import { ZONE } from "../utils/time"
 import ExpenseService, { ExpenseFilter } from "./expenseService"
 import { getPeople } from "./peopleService"
 
@@ -19,7 +20,7 @@ export const createExpenseReport = async (
     ExpenseService.list(userId, { ...filter, limit: 5000, offset: 0 }),
   ])
   const date = (value: unknown) =>
-    new Date(value as string).toLocaleDateString("en-GB")
+    new Date(value as string).toLocaleDateString("en-GB", { timeZone: ZONE })
   const values: Record<string, string> = {
     reportDate: date(Date.now()),
     userName: escapeHtml(people.get(userId)?.name),

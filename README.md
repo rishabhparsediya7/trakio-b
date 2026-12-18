@@ -36,6 +36,7 @@ You need Node 22, Yarn and Docker.
 | `OTP_EXPIRATION_MINUTES` | How long an OTP is valid |
 | `APP_INVITE_URL` | Link put in invite emails |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 for profile and group pictures |
+| `APP_TIMEZONE` | Optional. Where days and months start, `Asia/Kolkata` by default |
 | `CATEGORY_MODEL` | Optional. `off` guesses categories from keywords only, without the model |
 
 Push notifications also need `serviceAccountKey.json` (a Firebase service account) in the project root. It is git-ignored.

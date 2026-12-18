@@ -1,5 +1,6 @@
 import { Request } from "express"
 import { body, param, query, ValidationChain } from "express-validator"
+import BudgetService from "../services/budgetService"
 import CategoryService from "../services/categoryService"
 import ExpenseService from "../services/expenseService"
 import { createExpenseReport } from "../services/reportService"
@@ -112,13 +113,40 @@ export const setPlan = [
     body(["income", "budget"])
       .optional({ values: "null" })
       .isFloat({ min: 0, max: 9999999999 })
-      .withMessage("Enter a valid amount"),
+      .withMessage("Enter a valid amount")
+      .toFloat(),
+    body("reminders").optional().isBoolean({ strict: true }),
     ...month(body),
   ]),
   handle((req) => {
-    const { income, budget, month, year } = req.body
-    return ExpenseService.setPlan(req.userId, { income, budget, month, year })
+    const { income, budget, reminders, month, year } = req.body
+    return BudgetService.setPlan(req.userId, {
+      income,
+      budget,
+      reminders,
+      month,
+      year,
+    })
   }),
+]
+
+/** A category's monthly limit. No amount, or null, removes it. */
+export const setLimit = [
+  ...validate([
+    param("categoryId").isInt({ min: 1 }).toInt(),
+    body("amount")
+      .optional({ values: "null" })
+      .isFloat({ min: 1, max: 9999999999 })
+      .withMessage("Enter a valid amount")
+      .toFloat(),
+  ]),
+  handle((req) =>
+    BudgetService.setLimit(
+      req.userId,
+      Number(req.params.categoryId),
+      req.body.amount ?? null
+    )
+  ),
 ]
 
 export const getOptions = handle(() => ExpenseService.options())

@@ -23,6 +23,7 @@ import { sendReminderEmail, sendSplitInviteEmail } from "../utils/sendMail"
 import { containing } from "../utils/text"
 import ActivityService from "./activityService"
 import { Executor, getPositions, Part, sumParts } from "./balanceService"
+import BudgetService from "./budgetService"
 import CategoryService from "./categoryService"
 import GroupChatService from "./groupChatService"
 import { getName, getPeople } from "./peopleService"
@@ -115,6 +116,7 @@ class SplitService {
     await this.learn(userId, input)
     const ids = input.participants.map((p) => p.userId)
     await this.announce("created", userId, expense, ids)
+    this.checkBudgets("added", userId, expense, input, shares)
     this.inviteNewPeople(userId, input.description, ids).catch((error) =>
       console.error("Invite emails failed:", error)
     )
@@ -145,6 +147,7 @@ class SplitService {
       before.paidBy,
       ...input.participants.map((p) => p.userId),
     ])
+    this.checkBudgets("edited", userId, expense, input, shares)
     return this.details(id, userId)
   }
 
@@ -478,6 +481,35 @@ class SplitService {
       throw new HttpError(400, "Split it with at least one other person")
     }
     return shares
+  }
+
+  /**
+   * A share counts in each person's own budget, so a friend's split can use one
+   * up too. Runs on its own, so saving doesn't wait for a reminder.
+   */
+  private async checkBudgets(
+    verb: "added" | "edited",
+    userId: string,
+    expense: typeof splitExpenses.$inferSelect,
+    { participants }: SplitInput,
+    shares: number[]
+  ) {
+    try {
+      const name = await getName(userId)
+      for (const [i, person] of participants.entries()) {
+        if (!shares[i]) continue
+        await BudgetService.check(person.userId, {
+          categories: [expense.category],
+          dates: [expense.expenseDate ?? undefined],
+          cause:
+            person.userId === userId
+              ? undefined
+              : `${name} ${verb} ${expense.description}. Your share is ${formatRupees(shares[i])}.`,
+        })
+      }
+    } catch (error) {
+      console.error("Budget reminders failed:", error)
+    }
   }
 
   private async learn(userId: string, input: SplitInput) {
