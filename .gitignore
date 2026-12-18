@@ -121,3 +121,6 @@ dist
 
 # Firebase service account key
 serviceAccountKey.json
+
+# The category model, see scripts/fetch-model.mjs
+/models
