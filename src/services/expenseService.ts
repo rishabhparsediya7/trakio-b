@@ -149,15 +149,17 @@ class ExpenseService {
         : options.sortBy === "createdAt"
           ? sql`s."createdAt"`
           : sql`s."expenseDate"`
-    const order = options.sortOrder?.toLowerCase() === "asc" ? sql`ASC` : sql`DESC`
+    const order =
+      options.sortOrder?.toLowerCase() === "asc" ? sql`ASC` : sql`DESC`
 
     const [{ rows }, { rows: totals }] = await Promise.all([
       db.execute(sql`
-        SELECT s.*, c.name AS category, pm.name AS "paymentMethod", g.name AS "groupName"
+        SELECT s.*, c.name AS category, pm.name AS "paymentMethod", COALESCE(past.group_info->>'name', g.name) AS "groupName"
         FROM ${spending(userId)} s
         LEFT JOIN category c ON c.id = s."categoryId"
         LEFT JOIN "paymentMethod" pm ON pm.id = s."paymentMethodId"
         LEFT JOIN groups g ON g.id = s."groupId"
+        LEFT JOIN "groupDepartures" past ON past.group_id = g.id AND past.user_id = ${userId} AND past.rejoined_at IS NULL
         WHERE ${where}
         ORDER BY ${column} ${order}, s."createdAt" DESC, s.id
         LIMIT ${options.limit} OFFSET ${options.offset}
@@ -178,7 +180,9 @@ class ExpenseService {
   async summary(userId: string, month?: number, year?: number) {
     const start = monthStart(month, year)
     const before = start.subtract(1, "month")
-    const within = (from: typeof start) => sql`s."expenseDate" >= ${from.toISOString()}
+    const within = (
+      from: typeof start
+    ) => sql`s."expenseDate" >= ${from.toISOString()}
       AND s."expenseDate" < ${from.add(1, "month").toISOString()}`
 
     const [plan, limits, reminders, { rows: totals }, { rows: recent }] =
@@ -210,11 +214,12 @@ class ExpenseService {
           WHERE every.id > 0 OR spent.total > 0
         `),
         db.execute(sql`
-          SELECT s.*, c.name AS category, pm.name AS "paymentMethod", g.name AS "groupName"
+          SELECT s.*, c.name AS category, pm.name AS "paymentMethod", COALESCE(past.group_info->>'name', g.name) AS "groupName"
           FROM ${spending(userId)} s
           LEFT JOIN category c ON c.id = s."categoryId"
           LEFT JOIN "paymentMethod" pm ON pm.id = s."paymentMethodId"
           LEFT JOIN groups g ON g.id = s."groupId"
+        LEFT JOIN "groupDepartures" past ON past.group_id = g.id AND past.user_id = ${userId} AND past.rejoined_at IS NULL
           ORDER BY s."expenseDate" DESC, s."createdAt" DESC LIMIT 5
         `),
       ])
