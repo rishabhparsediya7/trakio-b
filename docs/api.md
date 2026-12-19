@@ -25,15 +25,21 @@ payments by `services/balanceService.ts`, and every screen reads from it.
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/group/list` | Your groups with your balance, your debts in each, members and the latest entry. |
-| GET | `/api/group/details/:id` | Members with their net, who owes whom (`debts`), `paymentsNeeded`, `canLeave`, and totals by category and person. |
+| GET | `/api/group/list` | Active groups with balances and latest entry, followed by groups you left (non-null `leftAt`, read-only). |
+| GET | `/api/group/details/:id` | Group info including `leftAt`, members with their net, who owes whom (`debts`), `paymentsNeeded`, `canLeave`, and totals by category and person. |
 | POST | `/api/group/create` | `{ name, members?, type?, description?, image? }` |
 | POST | `/api/group/update` | `{ groupId, name?, description?, image?, type?, simplifyDebts? }` |
 | POST | `/api/group/addMembers` | `{ groupId, members }` |
-| POST | `/api/group/removeMembers` | Leave, or (creator) remove people. Blocked while they owe or are owed. If the creator leaves, the next member takes over; the last one out deletes the group. |
-| POST | `/api/group/deleteGroup` | Creator only, once everyone is settled. |
+| POST | `/api/group/removeMembers` | Leave, or (creator) remove people. Blocked while they owe or are owed. The next member takes over if the creator leaves. The last departure preserves history. |
+| POST | `/api/group/deleteForMe` | `{ groupId }`. Only after leaving. Hides your group and revokes access to its history without deleting shared entries or your spending. |
 | GET | `/api/group/:id/messages` | Chat history. Sending is over the socket (`send-group-message`). |
 | GET | `/api/group/:id/export` | The group as a CSV file. |
+
+Migration `0012_group_departures` records departures separately from the active roster.
+Former members can read earlier entries, totals, chat and CSV until they hide the group.
+Rejoining restores active access and keeps entries and messages from the gap private.
+Use `canEdit` on expenses and `canUndo` on payments to respect settled history.
+There is no group-wide delete route.
 
 ## People
 

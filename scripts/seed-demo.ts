@@ -15,6 +15,7 @@ import {
   activityLogs,
   expenses,
   friends,
+  groupDepartures,
   groupMembers,
   groups,
   notifications,
@@ -122,13 +123,13 @@ async function reset() {
           splitRows.map((r) => r.id)
         )
       )
-    if (groupRows.length)
-      await tx.delete(groups).where(
-        inArray(
-          groups.id,
-          groupRows.map((r) => r.id)
-        )
-      )
+    if (groupRows.length) {
+      const groupIds = groupRows.map((row) => row.id)
+      await tx
+        .delete(groupDepartures)
+        .where(inArray(groupDepartures.groupId, groupIds))
+      await tx.delete(groups).where(inArray(groups.id, groupIds))
+    }
     await tx
       .delete(notifications)
       .where(sql`${notifications.data} LIKE ${"%demo-seed%"}`)
