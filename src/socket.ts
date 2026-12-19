@@ -58,6 +58,7 @@ export function initSocket(server: any) {
   io.on("connection", (socket: Socket) => {
     const userId: string = socket.data.userId
     onlineUsers.set(userId, socket.id)
+    socket.join(`user:${userId}`)
     console.log(`👤 User ${userId} is online with socket ${socket.id}`)
 
     const joinGroups = async () => {
