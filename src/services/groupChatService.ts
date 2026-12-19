@@ -1,10 +1,10 @@
-import { desc, eq } from "drizzle-orm"
+import { and, desc, eq, sql } from "drizzle-orm"
 import { db } from "../db"
 import { groupMembers, groupMessages, groups, users } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
 import { getIO, isViewing } from "../socket"
-import { isGroupMember } from "../utils/access"
 import { HttpError } from "../utils/http"
+import { duringMembership, lockGroup } from "./groupHistory"
 import { getPeople } from "./peopleService"
 
 type Message = typeof groupMessages.$inferSelect
@@ -28,25 +28,26 @@ class GroupChatService {
     messageType: string,
     metadata?: Record<string, unknown>
   ) {
-    const [saved] = await db
-      .insert(groupMessages)
-      .values({
-        groupId,
-        senderId,
-        message,
-        messageType,
-        metadata: metadata ? JSON.stringify(metadata) : null,
-      })
-      .returning()
+    const [saved] = await db.transaction(async (tx) => {
+      if (messageType === "text") await lockGroup(tx, groupId, senderId)
+      return tx
+        .insert(groupMessages)
+        .values({
+          groupId,
+          senderId,
+          message,
+          messageType,
+          sentAt: sql`clock_timestamp()`,
+          metadata: metadata ? JSON.stringify(metadata) : null,
+        })
+        .returning()
+    })
     const [full] = await withSenders([saved])
     getIO().to(`group:${groupId}`).emit("receive-group-message", full)
   }
 
   /** A typed message. Group chat is for premium members. */
   async sendText(groupId: string, senderId: string, message: string) {
-    if (!(await isGroupMember(groupId, senderId))) {
-      throw new HttpError(403, "Not allowed")
-    }
     const [user] = await db
       .select({ isPremium: users.isPremium })
       .from(users)
@@ -77,7 +78,8 @@ class GroupChatService {
       .map((m) => m.userId)
       .filter((id) => id !== senderId && !isViewing(id, `group:${groupId}`))
     if (!group || away.length === 0) return
-    const sender = (await getPeople([senderId])).get(senderId)?.name ?? "Someone"
+    const sender =
+      (await getPeople([senderId])).get(senderId)?.name ?? "Someone"
     const text = message.length > 120 ? `${message.slice(0, 117)}...` : message
     await Promise.all(
       away.map((id) =>
@@ -108,11 +110,25 @@ class GroupChatService {
     }
   }
 
-  async getMessages(groupId: string, limit: number, offset: number) {
+  async getMessages(
+    groupId: string,
+    userId: string,
+    limit: number,
+    offset: number
+  ) {
     const messages = await db
       .select()
       .from(groupMessages)
-      .where(eq(groupMessages.groupId, groupId))
+      .where(
+        and(
+          eq(groupMessages.groupId, groupId),
+          duringMembership(
+            userId,
+            sql`${groupMessages.groupId}`,
+            sql`${groupMessages.sentAt}`
+          )
+        )
+      )
       .orderBy(desc(groupMessages.sentAt))
       .limit(limit)
       .offset(offset)

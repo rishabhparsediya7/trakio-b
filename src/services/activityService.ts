@@ -2,6 +2,7 @@ import { and, desc, eq, gt, ne, or, sql } from "drizzle-orm"
 import { db } from "../db"
 import { activityLogs, groupMembers, users } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
+import { duringMembership } from "./groupHistory"
 import { getPeople } from "./peopleService"
 
 interface Activity {
@@ -24,12 +25,24 @@ interface Activity {
 
 const visibleTo = (userId: string) =>
   or(
-    eq(activityLogs.userId, userId),
-    eq(activityLogs.targetUserId, userId),
-    sql`${activityLogs.audience} @> ARRAY[${userId}]::uuid[]`,
-    sql`${activityLogs.groupId} IN (
+    and(
+      sql`${activityLogs.groupId} IS NULL`,
+      or(
+        eq(activityLogs.userId, userId),
+        eq(activityLogs.targetUserId, userId),
+        sql`${activityLogs.audience} @> ARRAY[${userId}]::uuid[]`
+      )
+    ),
+    and(
+      duringMembership(
+        userId,
+        sql`${activityLogs.groupId}`,
+        sql`${activityLogs.createdAt}`
+      ),
+      sql`${activityLogs.groupId} IN (
       SELECT ${groupMembers.groupId} FROM ${groupMembers} WHERE ${groupMembers.userId} = ${userId}
     )`
+    )
   )
 
 class ActivityService {
@@ -58,7 +71,11 @@ class ActivityService {
   /** Everything a person can see, newest first, optionally for one group. */
   async getFeed(
     userId: string,
-    { groupId, limit, offset }: { groupId?: string; limit: number; offset: number }
+    {
+      groupId,
+      limit,
+      offset,
+    }: { groupId?: string; limit: number; offset: number }
   ) {
     const [seen] = await db
       .select({ at: users.activitySeenAt })
