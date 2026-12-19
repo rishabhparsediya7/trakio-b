@@ -1,43 +1,14 @@
 // Run from backend with node --import tsx --test scripts/group-history.test.ts.
 // Uses the local Docker credentials, never an existing app database.
-import "dotenv/config"
+import { testDatabase } from "./testDatabase"
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
 import { createServer } from "node:http"
 import { once } from "node:events"
 import test from "node:test"
 import express from "express"
-import pg from "pg"
-import { migrate } from "drizzle-orm/node-postgres/migrator"
 
 test("leave, read history, hide for me, rejoin and leave the last group", async (t) => {
-  const name = "trakio_test_" + randomUUID().replace(/-/g, "")
-  const admin = new pg.Client({
-    host: "127.0.0.1",
-    port: Number(process.env.DB_PORT || 5432),
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: "postgres",
-    ssl: false,
-  })
-  await admin.connect()
-  await admin.query(`CREATE DATABASE "${name}"`)
-  const cleanup: (() => Promise<unknown>)[] = []
-  t.after(async () => {
-    for (const close of cleanup.reverse()) await close()
-    await admin.query(`DROP DATABASE "${name}"`)
-    await admin.end()
-  })
-  Object.assign(process.env, {
-    DB_HOST: "127.0.0.1",
-    DB_SSL: "false",
-    DB_NAME: name,
-    JWT_SECRET: randomUUID(),
-    CATEGORY_MODEL: "off",
-  })
-  const { db, schema } = await import("../src/db")
-  cleanup.push(() => db.$client.end())
-  await migrate(db, { migrationsFolder: "src/db/migrations" })
+  const { db, schema, cleanup } = await testDatabase(t)
   const { initSocket, getIO } = await import("../src/socket")
   const { signAccessToken } = await import("../src/utils/jwt")
   const { default: money } = await import("../src/services/expenseService")
