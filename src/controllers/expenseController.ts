@@ -27,7 +27,9 @@ const expenseFields = (prefix = "", edit = false) => {
       .isLength({ min: 1, max: 200 })
       .withMessage("Description is required"),
     id("category"),
-    body(prefix + "categoryPicked").optional().isBoolean({ strict: true }),
+    body(prefix + "categoryPicked")
+      .optional()
+      .isBoolean({ strict: true }),
     id("paymentMethod"),
     body(prefix + "expenseDate")
       .optional({ values: "falsy" })
@@ -50,6 +52,8 @@ const filters = (req: Request) => {
   }
   return {
     filter: text("filter"),
+    month: Number(req.query.month) || undefined,
+    year: Number(req.query.year) || undefined,
     startDate: text("startDate"),
     endDate: text("endDate"),
     categoryId: text("categoryId"),
@@ -92,10 +96,13 @@ export const deleteExpense = [
   handle((req) => ExpenseService.remove(req.params.id, req.userId)),
 ]
 
-export const getExpenses = handle((req) => {
-  const { limit, offset } = paging(req, 10)
-  return ExpenseService.list(req.userId, { ...filters(req), limit, offset })
-})
+export const getExpenses = [
+  ...validate(month(query as typeof body)),
+  handle((req) => {
+    const { limit, offset } = paging(req, 10)
+    return ExpenseService.list(req.userId, { ...filters(req), limit, offset })
+  }),
+]
 
 export const getSummary = [
   ...validate(month(query as typeof body)),
@@ -181,9 +188,12 @@ export const guessCategory = [
   })),
 ]
 
-export const getReport = handle(async (req, res) => {
-  const pdf = await createExpenseReport(req.userId, filters(req))
-  res.setHeader("Content-Type", "application/pdf")
-  res.setHeader("Content-Disposition", "attachment; filename=report.pdf")
-  res.end(pdf)
-})
+export const getReport = [
+  ...validate(month(query as typeof body)),
+  handle(async (req, res) => {
+    const pdf = await createExpenseReport(req.userId, filters(req))
+    res.setHeader("Content-Type", "application/pdf")
+    res.setHeader("Content-Disposition", "attachment; filename=report.pdf")
+    res.end(pdf)
+  }),
+]

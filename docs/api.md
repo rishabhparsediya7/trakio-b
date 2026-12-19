@@ -75,8 +75,8 @@ There is no group-wide delete route.
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/expense/summary` | One month: income, budget, reminders switch, personal spend, your share of splits, what's left, by category (with `limit` and `lastMonth`), latest five. `?month`, `?year`. |
-| GET | `/api/expense` | Spending list: personal expenses and your split shares (`kind`). `?filter`, `?startDate`, `?endDate`, `?categoryId`, `?paymentMethodId`, `?source=personal\|split`, `?sortBy`, `?sortOrder`, `?page`, `?limit`. |
+| GET | `/api/expense/summary` | One month: income, budget, reminders switch, personal spend, your share of splits, what's left, by category (with `limit` and `lastMonth`), latest five for that month and `isCurrentMonth`. `?month`, `?year`. Only limits still on record at the end of the selected month are available. |
+| GET | `/api/expense` | Spending list: personal expenses and your split shares (`kind`). `?filter`, `?startDate`, `?endDate`, `?categoryId`, `?paymentMethodId`, `?source=personal\|split`, `?sortBy`, `?sortOrder`, `?page`, `?limit`. Use `filter=month&month=12&year=2026` to browse a calendar month. `count` and `total` cover all matching rows. |
 | POST | `/api/expense/add` | `{ expenses: [...] }`, one or many. Without a `category` the server picks one. `categoryPicked: true` means the person chose it, so the same note gets it next time (splits too). |
 | PUT | `/api/expense/:id` | Edit a personal expense. |
 | DELETE | `/api/expense/:id` | |
