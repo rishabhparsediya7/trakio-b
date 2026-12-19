@@ -10,6 +10,7 @@ import {
   foreignKey,
   numeric,
   integer,
+  jsonb,
   primaryKey,
   check,
   smallint,
@@ -318,6 +319,34 @@ export const groupMembers = pgTable(
     }).onDelete("cascade"),
     unique("groupMembers_groupId_userId_key").on(table.groupId, table.userId),
     index("groupMembers_user_idx").on(table.userId),
+  ]
+)
+
+// groupMembers is strictly the active roster. Keep each absence, even after
+// rejoining, so private activity during that interval stays private.
+export const groupDepartures = pgTable(
+  "groupDepartures",
+  {
+    groupId: uuid("group_id")
+      .notNull()
+      .references(() => groups.id),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    leftAt: timestamp("left_at", { withTimezone: true, mode: "string" })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    rejoinedAt: timestamp("rejoined_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    group: jsonb("group_info").$type<typeof groups.$inferSelect>().notNull(),
+    memberIds: uuid("member_ids").array().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.groupId, table.leftAt] }),
+    index("groupDepartures_group_idx").on(table.groupId),
   ]
 )
 
@@ -677,7 +706,10 @@ export const activityLogs = pgTable(
     description: text().notNull(), // human-readable description
     metadata: text(), // JSON string with additional details
     // Everyone a non-group entry concerns. Group entries are for all members.
-    audience: uuid().array().default(sql`'{}'::uuid[]`).notNull(),
+    audience: uuid()
+      .array()
+      .default(sql`'{}'::uuid[]`)
+      .notNull(),
     // Legacy: one flag can't be shared by several readers. See activitySeenAt.
     isRead: boolean().default(false).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
