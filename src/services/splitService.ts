@@ -3,6 +3,7 @@ import crypto from "crypto"
 import { db } from "../db"
 import {
   groups,
+  groupDepartures,
   notifications,
   settlements,
   splitExpenseParticipants,
@@ -10,7 +11,12 @@ import {
   users,
 } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
-import { areGroupMembers } from "../utils/access"
+import {
+  duringMembership,
+  lockGroup,
+  previouslySettled,
+  visibleExpense,
+} from "./groupHistory"
 import { HttpError } from "../utils/http"
 import {
   computeShares,
@@ -64,6 +70,7 @@ export interface Entry {
   paidByName: string
   paidTo: string | null
   paidToName: string | null
+  canUndo: boolean
   batchId: string | null
   yourShare: number
   /** With a friend filter: their share of an expense. */
@@ -74,13 +81,28 @@ export interface Entry {
 
 const APP_URL = () => process.env.APP_INVITE_URL || "https://trakio.app"
 
-const loadExpense = async (id: string) => {
-  const [expense] = await db
-    .select()
+const lockedExpense = (alias: SQL) =>
+  previouslySettled(
+    sql`${alias}.group_id`,
+    sql`${alias}.created_at`,
+    sql`SELECT ${alias}.paid_by UNION SELECT ${alias}.created_by UNION SELECT member.user_id FROM "splitExpenseParticipants" member WHERE member.split_expense_id = ${alias}.id`
+  )
+const lockedPayment = (alias: SQL) =>
+  previouslySettled(
+    sql`${alias}.group_id`,
+    sql`${alias}.settled_at`,
+    sql`${alias}.payer_id, ${alias}.payee_id`
+  )
+const loadExpense = async (id: string, ex: Executor = db) => {
+  const [expense] = await ex
+    .select({
+      row: splitExpenses,
+      locked: sql<boolean>`${lockedExpense(sql`${splitExpenses}`)}`,
+    })
     .from(splitExpenses)
     .where(eq(splitExpenses.id, id))
   if (!expense) throw new HttpError(404, "Split not found")
-  const participants = await db
+  const participants = await ex
     .select({
       userId: splitExpenseParticipants.userId,
       amountOwed: splitExpenseParticipants.amountOwed,
@@ -88,26 +110,35 @@ const loadExpense = async (id: string) => {
     })
     .from(splitExpenseParticipants)
     .where(eq(splitExpenseParticipants.splitExpenseId, id))
-  return { ...expense, participants }
+  return { ...expense.row, locked: expense.locked, participants }
 }
 
 const canChange = (
-  expense: { createdBy: string; paidBy: string },
+  expense: { createdBy: string; paidBy: string; locked: boolean },
   userId: string
-) => expense.createdBy === userId || expense.paidBy === userId
+) =>
+  !expense.locked && (expense.createdBy === userId || expense.paidBy === userId)
 
 class SplitService {
   // ---- Expenses ----------------------------------------------------------
 
   async create(userId: string, groupId: string | null, input: SplitInput) {
-    const shares = await this.check(userId, groupId, input)
+    const shares = this.check(userId, groupId, input)
     const category =
       input.category ||
       (await CategoryService.resolve(userId, input.description))
     const expense = await db.transaction(async (tx) => {
+      if (groupId) await this.checkRoster(tx, groupId, userId, input)
       const [created] = await tx
         .insert(splitExpenses)
-        .values({ ...this.columns(input), category, createdBy: userId, groupId })
+        .values({
+          ...this.columns(input),
+          category,
+          createdBy: userId,
+          groupId,
+          createdAt: sql`clock_timestamp()`,
+          updatedAt: sql`clock_timestamp()`,
+        })
         .returning()
       await this.saveShares(tx, created.id, input, shares)
       return created
@@ -126,12 +157,23 @@ class SplitService {
   async update(id: string, userId: string, input: SplitInput) {
     const before = await loadExpense(id)
     if (!canChange(before, userId)) throw new HttpError(403, "Not allowed")
-    const shares = await this.check(userId, before.groupId, input)
+    const shares = this.check(userId, before.groupId, input)
 
     const expense = await db.transaction(async (tx) => {
+      if (before.groupId) {
+        await this.checkRoster(
+          tx,
+          before.groupId,
+          userId,
+          input,
+          before.createdAt
+        )
+        if (!canChange(await loadExpense(id, tx), userId))
+          throw new HttpError(403, "This split is read-only")
+      }
       const [updated] = await tx
         .update(splitExpenses)
-        .set({ ...this.columns(input), updatedAt: new Date().toISOString() })
+        .set({ ...this.columns(input), updatedAt: sql`clock_timestamp()` })
         .where(eq(splitExpenses.id, id))
         .returning()
       await tx
@@ -155,7 +197,12 @@ class SplitService {
   async remove(id: string, userId: string) {
     const expense = await loadExpense(id)
     if (!canChange(expense, userId)) throw new HttpError(403, "Not allowed")
-    await db.delete(splitExpenses).where(eq(splitExpenses.id, id))
+    await db.transaction(async (tx) => {
+      if (expense.groupId) await lockGroup(tx, expense.groupId, userId)
+      if (!canChange(await loadExpense(id, tx), userId))
+        throw new HttpError(403, "This split is read-only")
+      await tx.delete(splitExpenses).where(eq(splitExpenses.id, id))
+    })
     await this.announce(
       "deleted",
       userId,
@@ -173,7 +220,10 @@ class SplitService {
         expense.createdBy,
       ]),
       db
-        .select({ name: groups.name })
+        .select({
+          name: sql<string>`COALESCE((SELECT group_info->>'name' FROM ${groupDepartures}
+          WHERE group_id = ${groups.id} AND user_id = ${userId} AND rejoined_at IS NULL), ${groups.name})`,
+        })
         .from(groups)
         .where(eq(groups.id, expense.groupId ?? sql`NULL`)),
       db.execute(sql`SELECT name FROM category WHERE id = ${expense.category}`),
@@ -224,8 +274,12 @@ class SplitService {
     const expenseScope: SQL[] = []
     const paymentScope: SQL[] = []
     if (groupId) {
-      expenseScope.push(sql`x.group_id = ${groupId}`)
-      paymentScope.push(sql`s.group_id = ${groupId}`)
+      expenseScope.push(
+        sql`x.group_id = ${groupId} AND ${visibleExpense(userId, sql`x`)}`
+      )
+      paymentScope.push(
+        sql`s.group_id = ${groupId} AND ${duringMembership(userId, sql`s.group_id`, sql`s.settled_at`)}`
+      )
     } else {
       expenseScope.push(inExpense(userId))
       paymentScope.push(inPayment(userId))
@@ -237,7 +291,7 @@ class SplitService {
     const like = search?.trim() ? containing(search) : null
 
     const { rows } = await db.execute(sql`
-      SELECT entry.*, g.name AS "groupName", c.name AS category,
+      SELECT entry.*, COALESCE(past.group_info->>'name', g.name) AS "groupName", c.name AS category,
              TRIM(payer."firstName" || ' ' || payer."lastName") AS "paidByName",
              TRIM(payee."firstName" || ' ' || payee."lastName") AS "paidToName"
       FROM (
@@ -245,7 +299,7 @@ class SplitService {
                x.total_amount::float8 AS amount, x.category AS "categoryId",
                x.expense_date AS date, x.created_at AS "createdAt",
                x.split_type AS "splitType", x.paid_by AS "paidBy",
-               NULL::uuid AS "paidTo", NULL::uuid AS "batchId",
+               NULL::uuid AS "paidTo", NULL::uuid AS "batchId", false AS "canUndo",
                COALESCE((SELECT SUM(p.amount_owed) FROM "splitExpenseParticipants" p
                  WHERE p.split_expense_id = x.id AND p.user_id = ${userId}), 0)::float8 AS "yourShare",
                ${
@@ -257,12 +311,13 @@ class SplitService {
         FROM "splitExpenses" x WHERE ${sql.join(expenseScope, sql` AND `)}
         UNION ALL
         SELECT 'payment', s.id, s.group_id, s.note, s.amount::float8, NULL,
-               s.settled_at, s.settled_at, NULL, s.payer_id, s.payee_id, s.batch_id, 0, NULL
+               s.settled_at, s.settled_at, NULL, s.payer_id, s.payee_id, s.batch_id, NOT EXISTS (SELECT 1 FROM settlements other WHERE other.batch_id = s.batch_id AND ${lockedPayment(sql`other`)}), 0, NULL
         FROM settlements s WHERE ${sql.join(paymentScope, sql` AND `)}
       ) entry
       JOIN users payer ON payer.id = entry."paidBy"
       LEFT JOIN users payee ON payee.id = entry."paidTo"
       LEFT JOIN groups g ON g.id = entry."groupId"
+      LEFT JOIN "groupDepartures" past ON past.group_id = g.id AND past.user_id = ${userId} AND past.rejoined_at IS NULL
       LEFT JOIN category c ON c.id = entry."categoryId"
       WHERE ${
         like
@@ -290,16 +345,16 @@ class SplitService {
   }
 
   /** The newest entry of each group, for the groups list. */
-  async latestByGroup(groupIds: string[]) {
+  async latestByGroup(groupIds: string[], userId: string) {
     const { rows } = await db.execute(sql`
       SELECT DISTINCT ON (entry."groupId") entry.* FROM (
         SELECT 'expense' AS kind, group_id AS "groupId", description,
                total_amount::float8 AS amount, paid_by AS "paidBy",
                expense_date AS date, created_at AS at
-        FROM "splitExpenses" WHERE ${inArray(sql`group_id`, groupIds)}
+        FROM "splitExpenses" x WHERE ${inArray(sql`group_id`, groupIds)} AND ${visibleExpense(userId, sql`x`)}
         UNION ALL
         SELECT 'payment', group_id, note, amount::float8, payer_id, settled_at, settled_at
-        FROM settlements WHERE ${inArray(sql`group_id`, groupIds)}
+        FROM settlements s WHERE ${inArray(sql`group_id`, groupIds)} AND ${duringMembership(userId, sql`s.group_id`, sql`s.settled_at`)}
       ) entry ORDER BY entry."groupId", entry.date DESC, entry.at DESC
     `)
     return new Map(
@@ -334,9 +389,14 @@ class SplitService {
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${pair}, 0))`
       )
-      const parts = ((await getPositions(userId, tx)).get(friendId) ?? []).filter(
-        (part) => groupId === undefined || part.groupId === groupId
-      )
+      // Lock shared groups in a consistent order before computing payments.
+      await tx.execute(sql`SELECT g.id FROM groups g
+        JOIN "groupMembers" a ON a."groupId"=g.id AND a."userId"=${userId}
+        JOIN "groupMembers" b ON b."groupId"=g.id AND b."userId"=${friendId}
+        ORDER BY g.id FOR UPDATE OF g`)
+      const parts = (
+        (await getPositions(userId, tx)).get(friendId) ?? []
+      ).filter((part) => groupId === undefined || part.groupId === groupId)
       if (parts.length === 0) throw new HttpError(400, "Nothing to settle")
 
       const paying = this.allocate(parts, amount)
@@ -345,6 +405,7 @@ class SplitService {
         .values(
           paying.map(({ groupId, paise }) => ({
             batchId,
+            settledAt: sql`clock_timestamp()`,
             groupId,
             createdBy: userId,
             payerId: paise > 0 ? friendId : userId,
@@ -383,6 +444,25 @@ class SplitService {
       ) {
         throw new HttpError(404, "Payment not found")
       }
+      const groupIds = [
+        ...new Set(payments.flatMap((p) => (p.groupId ? [p.groupId] : []))),
+      ].sort()
+      for (const id of groupIds) await lockGroup(tx, id, userId)
+      const [locked] = await tx
+        .select({ id: settlements.id })
+        .from(settlements)
+        .where(
+          and(
+            eq(settlements.batchId, batchId),
+            lockedPayment(sql`${settlements}`)
+          )
+        )
+        .limit(1)
+      if (locked)
+        throw new HttpError(
+          403,
+          "This payment is part of a former member’s history"
+        )
       await tx.delete(settlements).where(eq(settlements.batchId, batchId))
       return payments
     })
@@ -457,7 +537,7 @@ class SplitService {
   }
 
   /** Checks a split and works out each person's share, in paise. */
-  private async check(
+  private check(
     userId: string,
     groupId: string | null,
     { participants, paidBy, splitType, totalAmount }: SplitInput
@@ -467,10 +547,8 @@ class SplitService {
       throw new HttpError(400, "A person is listed more than once")
     }
     // Group splits stay inside the group; other splits must involve you.
-    const allowed = groupId
-      ? await areGroupMembers(groupId, [userId, paidBy, ...ids])
-      : paidBy === userId || ids.includes(userId)
-    if (!allowed) throw new HttpError(403, "Not allowed")
+    if (!groupId && paidBy !== userId && !ids.includes(userId))
+      throw new HttpError(403, "Not allowed")
 
     const shares = computeShares(
       splitType,
@@ -529,6 +607,37 @@ class SplitService {
     }
   }
 
+  private async checkRoster(
+    tx: Executor,
+    groupId: string,
+    userId: string,
+    input: SplitInput,
+    originalDate?: string
+  ) {
+    const { memberIds } = await lockGroup(tx, groupId, userId)
+    const people = [input.paidBy, ...input.participants.map((p) => p.userId)]
+    if (people.some((id) => !memberIds.includes(id)))
+      throw new HttpError(403, "Only current group members can be included")
+    if (originalDate) {
+      const [past] = await tx
+        .select({ id: groupDepartures.userId })
+        .from(groupDepartures)
+        .where(
+          and(
+            eq(groupDepartures.groupId, groupId),
+            inArray(groupDepartures.userId, people),
+            gt(groupDepartures.rejoinedAt, originalDate)
+          )
+        )
+        .limit(1)
+      if (past)
+        throw new HttpError(
+          403,
+          "Create a new split to include a returning member"
+        )
+    }
+  }
+
   private async saveShares(
     ex: Executor,
     splitExpenseId: string,
@@ -561,7 +670,9 @@ class SplitService {
   ) {
     const name = await getName(userId)
     const amount = formatRupees(toPaise(expense.totalAmount))
-    const verb = { created: "Added", updated: "Edited", deleted: "Deleted" }[what]
+    const verb = { created: "Added", updated: "Edited", deleted: "Deleted" }[
+      what
+    ]
     const text = `${verb} ${expense.description} (${amount})`
     const everyone = [...participantIds, expense.paidBy, userId]
     const splitExpenseId = what === "deleted" ? null : expense.id
@@ -628,7 +739,12 @@ class SplitService {
         },
       })
       if (payment.groupId) {
-        await GroupChatService.addNote(payment.groupId, userId, "settlement", text)
+        await GroupChatService.addNote(
+          payment.groupId,
+          userId,
+          "settlement",
+          text
+        )
       }
     }
 

@@ -1,5 +1,10 @@
 import { sql, SQL } from "drizzle-orm"
 import { db } from "../db"
+import {
+  duringMembership,
+  previouslySettled,
+  visibleExpense,
+} from "./groupHistory"
 
 /**
  * The only place that works out who owes whom. Balances are never stored: they
@@ -16,6 +21,7 @@ interface Line {
   groupId: string | null
   debtor: string
   creditor: string
+  closed?: boolean
   paise: number
 }
 
@@ -32,21 +38,27 @@ export interface Part {
   paise: number
 }
 
-const loadLines = async (scope: SQL, ex: Executor): Promise<Line[]> => {
+const loadLines = async (
+  scope: SQL,
+  ex: Executor,
+  historyOf?: string
+): Promise<Line[]> => {
   const { rows } = await ex.execute(sql`
     SELECT l.group_id AS "groupId", l.debtor, l.creditor,
-           ROUND(SUM(l.amount) * 100)::bigint AS paise
+           ROUND(SUM(l.amount) * 100)::bigint AS paise,
+           ${previouslySettled(sql`l.group_id`, sql`l.recorded`, sql`l.debtor, l.creditor`)} AS closed
     FROM (
-      SELECT e.group_id, p.user_id AS debtor, e.paid_by AS creditor, p.amount_owed AS amount
+      SELECT e.group_id, p.user_id AS debtor, e.paid_by AS creditor, p.amount_owed AS amount, e.created_at AS recorded
       FROM "splitExpenseParticipants" p
       JOIN "splitExpenses" e ON e.id = p.split_expense_id
-      WHERE p.user_id <> e.paid_by
+      WHERE p.user_id <> e.paid_by ${historyOf ? sql`AND ${visibleExpense(historyOf, sql`e`)}` : sql``}
       UNION ALL
       -- Paying someone is the same as them owing you that much.
-      SELECT group_id, payee_id, payer_id, amount FROM settlements
+      SELECT group_id, payee_id, payer_id, amount, settled_at FROM settlements s
+      ${historyOf ? sql`WHERE ${duringMembership(historyOf, sql`s.group_id`, sql`s.settled_at`)}` : sql``}
     ) l
     WHERE ${scope}
-    GROUP BY 1, 2, 3
+    GROUP BY 1, 2, 3, 5
   `)
   return rows.map((row: any) => ({ ...row, paise: Number(row.paise) }))
 }
@@ -72,10 +84,7 @@ const pairDebts = (lines: Line[]): Debt[] => {
   for (const { debtor, creditor, paise } of lines) {
     const [first, second] = [debtor, creditor].sort()
     const key = `${first}|${second}`
-    pairs.set(
-      key,
-      (pairs.get(key) ?? 0) + (debtor === first ? paise : -paise)
-    )
+    pairs.set(key, (pairs.get(key) ?? 0) + (debtor === first ? paise : -paise))
   }
   return [...pairs].flatMap(([key, paise]) => {
     const [first, second] = key.split("|")
@@ -111,27 +120,41 @@ export const debtsOf = (lines: Line[], simplify: boolean): Debt[] => {
   if (simplify) return simplifiedDebts(lines)
   // Simplified payments can leave a circle (A to B to C to A) that cancels out.
   if ([...netsOf(lines).values()].every((net) => net === 0)) return []
-  return pairDebts(lines)
+  // A member who left with a zero net may have been the middle of a
+  // simplified chain. Switching to direct payments must not revive their debts.
+  const closed = lines.filter((line) => line.closed)
+  if (!closed.length) return pairDebts(lines)
+  return pairDebts([
+    ...lines.filter((line) => !line.closed),
+    ...simplifiedDebts(closed).map(({ from, to, paise }) => ({
+      debtor: from,
+      creditor: to,
+      paise,
+      groupId: lines[0].groupId,
+    })),
+  ])
 }
 
 /** Lines per group, keyed by group id. Groups with no entries get an empty list. */
-export const getGroupLines = async (groupIds: string[], ex: Executor = db) => {
+export const getGroupLines = async (
+  groupIds: string[],
+  ex: Executor = db,
+  historyOf?: string
+) => {
   const byGroup = new Map<string, Line[]>(groupIds.map((id) => [id, []]))
   if (groupIds.length === 0) return byGroup
-  const lines = await loadLines(sql`l.group_id IN (${idList(groupIds)})`, ex)
+  const lines = await loadLines(
+    sql`l.group_id IN (${idList(groupIds)})`,
+    ex,
+    historyOf
+  )
   for (const line of lines) byGroup.get(line.groupId!)!.push(line)
   return byGroup
 }
 
-/** Groups someone belongs to, or still has entries in. */
+/** Departed groups stay in spending history but never in current balances. */
 const groupsOf = (userId: string) => sql`
   SELECT "groupId" FROM "groupMembers" WHERE "userId" = ${userId}
-  UNION SELECT group_id FROM "splitExpenses" WHERE paid_by = ${userId} AND group_id IS NOT NULL
-  UNION SELECT e.group_id FROM "splitExpenseParticipants" p
-    JOIN "splitExpenses" e ON e.id = p.split_expense_id
-    WHERE p.user_id = ${userId} AND e.group_id IS NOT NULL
-  UNION SELECT group_id FROM settlements
-    WHERE (payer_id = ${userId} OR payee_id = ${userId}) AND group_id IS NOT NULL
 `
 
 /** Where someone stands with every other person, split by group. */
