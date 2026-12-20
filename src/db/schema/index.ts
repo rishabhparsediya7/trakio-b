@@ -442,6 +442,45 @@ export const splitExpenses = pgTable(
   ]
 )
 
+export interface ExpenseSnapshot {
+  description: string
+  totalAmount: number
+  paidBy: string
+  createdBy: string
+  createdAt: string
+  categoryId: number | null
+  expenseDate: string
+  splitType: string
+  participants: { userId: string; amountOwed: number; value: number | null }[]
+}
+
+// No FK to the live split: deletion is itself a retained version. Store user
+// IDs only, so account deletion still anonymises the names shown in history.
+export const expenseHistory = pgTable(
+  "expenseHistory",
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    expenseId: uuid("expense_id").notNull(),
+    groupId: uuid("group_id"),
+    performedBy: uuid("performed_by"),
+    action: text({
+      enum: ["baseline", "created", "updated", "deleted"],
+    }).notNull(),
+    version: integer().notNull(),
+    snapshot: jsonb().$type<ExpenseSnapshot>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+  },
+  (table) => [
+    unique("expenseHistory_version_key").on(table.expenseId, table.version),
+    check(
+      "expenseHistory_action_check",
+      sql`${table.action} IN ('baseline','created','updated','deleted')`
+    ),
+  ]
+)
+
 export const splitExpenseParticipants = pgTable(
   "splitExpenseParticipants",
   {
