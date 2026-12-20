@@ -108,12 +108,37 @@ class ActivityService {
       .limit(limit)
       .offset(offset)
     const people = await getPeople(rows.map((row) => row.userId))
-    return rows.map((row) => ({
-      ...row,
-      metadata: row.metadata ? JSON.parse(row.metadata) : null,
-      actorName: people.get(row.userId)?.name ?? "Someone",
-      actorPhoto: people.get(row.userId)?.profilePicture ?? null,
-    }))
+    return rows.map((row) => {
+      const metadata = row.metadata ? JSON.parse(row.metadata) : null
+      // Keep earlier links stable if the expense is later deleted. In
+      // particular, a removed viewer must not see their feed change.
+      if (metadata?.expenseId && row.action !== "expense_deleted")
+        row.splitExpenseId = metadata.expenseId
+      const removed = metadata?.removed?.includes(userId)
+      // The outgoing participant sees only the prior title and their removal.
+      if (removed)
+        return {
+          ...row,
+          action: "expense_removed",
+          description: "Removed from " + metadata.previousDescription,
+          metadata: {
+            expenseId: metadata.expenseId,
+            description: metadata.previousDescription,
+          },
+          actorName: people.get(row.userId)?.name ?? "Someone",
+          actorPhoto: people.get(row.userId)?.profilePicture ?? null,
+        }
+      if (metadata?.removed) {
+        delete metadata.removed
+        delete metadata.previousDescription
+      }
+      return {
+        ...row,
+        metadata,
+        actorName: people.get(row.userId)?.name ?? "Someone",
+        actorPhoto: people.get(row.userId)?.profilePicture ?? null,
+      }
+    })
   }
 
   async getUnreadCount(userId: string) {

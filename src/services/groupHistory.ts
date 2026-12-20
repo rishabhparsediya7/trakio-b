@@ -7,7 +7,7 @@ import {
   splitExpenses,
   splitExpenseParticipants,
 } from "../db/schema"
-import { isUuid, isGroupMember } from "../utils/access"
+import { isUuid } from "../utils/access"
 import { HttpError } from "../utils/http"
 import type { Executor } from "./balanceService"
 
@@ -81,11 +81,12 @@ export const previouslySettled = (group: SQL, at: SQL, people: SQL) =>
 /** Creator, payer, participant, or (for group expenses) a group member. */
 export const canViewSplitExpense = async (
   splitExpenseId: unknown,
-  userId: unknown
+  userId: unknown,
+  ex: Executor = db
 ) => {
   if (!isUuid(splitExpenseId) || !isUuid(userId)) return false
 
-  const [expense] = await db
+  const [expense] = await ex
     .select({
       createdBy: splitExpenses.createdBy,
       paidBy: splitExpenses.paidBy,
@@ -101,7 +102,7 @@ export const canViewSplitExpense = async (
   if (!expense) return false
   if (expense.createdBy === userId || expense.paidBy === userId) return true
 
-  const participant = await db
+  const participant = await ex
     .select({ id: splitExpenseParticipants.id })
     .from(splitExpenseParticipants)
     .where(
@@ -112,8 +113,17 @@ export const canViewSplitExpense = async (
     )
   if (participant.length > 0) return true
   if (!expense.groupId) return false
-  if (await isGroupMember(expense.groupId, userId)) return true
-  const [past] = await db
+  const [active] = await ex
+    .select({ id: groupMembers.id })
+    .from(groupMembers)
+    .where(
+      and(
+        eq(groupMembers.groupId, expense.groupId),
+        eq(groupMembers.userId, userId)
+      )
+    )
+  if (active) return true
+  const [past] = await ex
     .select({ id: groupDepartures.groupId })
     .from(groupDepartures)
     .where(

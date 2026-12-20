@@ -3,6 +3,7 @@ import crypto from "crypto"
 import { db } from "../db"
 import {
   groups,
+  ExpenseSnapshot,
   groupDepartures,
   notifications,
   settlements,
@@ -12,6 +13,7 @@ import {
 } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
 import {
+  canViewSplitExpense,
   duringMembership,
   lockGroup,
   previouslySettled,
@@ -27,6 +29,7 @@ import {
 } from "../utils/money"
 import { sendReminderEmail, sendSplitInviteEmail } from "../utils/sendMail"
 import { containing } from "../utils/text"
+import * as History from "./expenseHistoryService"
 import ActivityService from "./activityService"
 import { Executor, getPositions, Part, sumParts } from "./balanceService"
 import BudgetService from "./budgetService"
@@ -35,6 +38,7 @@ import GroupChatService from "./groupChatService"
 import { getName, getPeople } from "./peopleService"
 
 interface SplitInput {
+  version?: number
   description: string
   totalAmount: number
   category?: number | null
@@ -97,6 +101,7 @@ const loadExpense = async (id: string, ex: Executor = db) => {
   const [expense] = await ex
     .select({
       row: splitExpenses,
+      version: sql<number>`COALESCE((SELECT max(version) FROM "expenseHistory" WHERE expense_id=${id}),0)`,
       locked: sql<boolean>`${lockedExpense(sql`${splitExpenses}`)}`,
     })
     .from(splitExpenses)
@@ -110,7 +115,12 @@ const loadExpense = async (id: string, ex: Executor = db) => {
     })
     .from(splitExpenseParticipants)
     .where(eq(splitExpenseParticipants.splitExpenseId, id))
-  return { ...expense.row, locked: expense.locked, participants }
+  return {
+    ...expense.row,
+    version: expense.version,
+    locked: expense.locked,
+    participants,
+  }
 }
 
 const canChange = (
@@ -118,6 +128,46 @@ const canChange = (
   userId: string
 ) =>
   !expense.locked && (expense.createdBy === userId || expense.paidBy === userId)
+
+// Lock first, then read the latest version in a new statement. A waiting
+// transaction must see the revision that just committed.
+async function editable(tx: Executor, id: string, userId: string) {
+  const [row] = await tx
+    .select({ groupId: splitExpenses.groupId })
+    .from(splitExpenses)
+    .where(eq(splitExpenses.id, id))
+  if (!row) throw new HttpError(404, "Split not found")
+  const roster = row.groupId ? await lockGroup(tx, row.groupId, userId) : null
+  await tx
+    .select({ id: splitExpenses.id })
+    .from(splitExpenses)
+    .where(eq(splitExpenses.id, id))
+    .for("update")
+  const bill = await loadExpense(id, tx)
+  if (!canChange(bill, userId))
+    throw new HttpError(403, "This split is read-only")
+  const prior = History.snapshot(bill, bill.participants)
+  if (!bill.version) {
+    // Imports and demo fixtures may have bypassed the normal creation path.
+    await History.record(tx, {
+      expenseId: id,
+      groupId: bill.groupId,
+      version: 1,
+      snapshot: prior,
+      performedBy: null,
+      action: "baseline",
+    })
+  }
+  return { bill, prior, version: bill.version || 1, roster }
+}
+
+function requireVersion(actual: number, expected?: number) {
+  if (expected !== actual)
+    throw new HttpError(
+      409,
+      "This split may have changed. Reopen it to see the latest version."
+    )
+}
 
 class SplitService {
   // ---- Expenses ----------------------------------------------------------
@@ -127,8 +177,11 @@ class SplitService {
     const category =
       input.category ||
       (await CategoryService.resolve(userId, input.description))
-    const expense = await db.transaction(async (tx) => {
-      if (groupId) await this.checkRoster(tx, groupId, userId, input)
+    const event = await db.transaction(async (tx) => {
+      if (groupId) {
+        const { memberIds } = await lockGroup(tx, groupId, userId)
+        await this.checkRoster(tx, groupId, memberIds, input)
+      }
       const [created] = await tx
         .insert(splitExpenses)
         .values({
@@ -140,79 +193,120 @@ class SplitService {
           updatedAt: sql`clock_timestamp()`,
         })
         .returning()
-      await this.saveShares(tx, created.id, input, shares)
-      return created
+      const people = this.shareRows(created.id, input, shares)
+      await tx.insert(splitExpenseParticipants).values(people)
+      const saved: History.Event = {
+        expenseId: created.id,
+        groupId,
+        version: 1,
+        performedBy: userId,
+        action: "created",
+        snapshot: History.snapshot(created, people),
+      }
+      await History.record(tx, saved)
+      return { saved, created }
     })
 
     await this.learn(userId, input)
     const ids = input.participants.map((p) => p.userId)
-    await this.announce("created", userId, expense, ids)
-    this.checkBudgets("added", userId, expense, input, shares)
+    await this.announce(event.saved)
+    this.checkBudgets("added", userId, event.created, input, shares)
     this.inviteNewPeople(userId, input.description, ids).catch((error) =>
       console.error("Invite emails failed:", error)
     )
-    return this.details(expense.id, userId)
+    return this.details(event.created.id, userId)
   }
 
   async update(id: string, userId: string, input: SplitInput) {
-    const before = await loadExpense(id)
-    if (!canChange(before, userId)) throw new HttpError(403, "Not allowed")
-    const shares = this.check(userId, before.groupId, input)
-
-    const expense = await db.transaction(async (tx) => {
-      if (before.groupId) {
+    const result = await db.transaction(async (tx) => {
+      const { bill, prior, version, roster } = await editable(tx, id, userId)
+      if (bill.groupId && roster)
         await this.checkRoster(
           tx,
-          before.groupId,
-          userId,
+          bill.groupId,
+          roster.memberIds,
           input,
-          before.createdAt
+          bill.createdAt
         )
-        if (!canChange(await loadExpense(id, tx), userId))
-          throw new HttpError(403, "This split is read-only")
-      }
+      requireVersion(version, input.version)
+      const shares = this.check(userId, bill.groupId, input)
+      const columns = this.columns(input)
+      if (!input.expenseDate) columns.expenseDate = bill.expenseDate
+      if (input.category === undefined) columns.category = bill.category
+      const people = this.shareRows(id, input, shares)
+      const next = History.snapshot({ ...bill, ...columns }, people)
+      if (!History.changes(prior, next).length) return null
       const [updated] = await tx
         .update(splitExpenses)
-        .set({ ...this.columns(input), updatedAt: sql`clock_timestamp()` })
+        .set({ ...columns, updatedAt: sql`clock_timestamp()` })
         .where(eq(splitExpenses.id, id))
         .returning()
       await tx
         .delete(splitExpenseParticipants)
         .where(eq(splitExpenseParticipants.splitExpenseId, id))
-      await this.saveShares(tx, id, input, shares)
-      return updated
+      await tx.insert(splitExpenseParticipants).values(people)
+      const saved: History.Event = {
+        expenseId: id,
+        groupId: bill.groupId,
+        performedBy: userId,
+        action: "updated",
+        version: version + 1,
+        snapshot: History.snapshot(updated, people),
+      }
+      await History.record(tx, saved, prior)
+      return { saved, prior, updated, shares }
     })
-
-    await this.learn(userId, input)
-    await this.announce("updated", userId, expense, [
-      ...before.participants.map((p) => p.userId),
-      before.paidBy,
-      ...input.participants.map((p) => p.userId),
-    ])
-    this.checkBudgets("edited", userId, expense, input, shares)
+    if (result) {
+      await this.learn(userId, input)
+      await this.announce(result.saved, result.prior)
+      this.checkBudgets("edited", userId, result.updated, input, result.shares)
+    }
     return this.details(id, userId)
   }
 
-  /** Payments stay: they are real money, so the balance simply shifts back. */
-  async remove(id: string, userId: string) {
-    const expense = await loadExpense(id)
-    if (!canChange(expense, userId)) throw new HttpError(403, "Not allowed")
-    await db.transaction(async (tx) => {
-      if (expense.groupId) await lockGroup(tx, expense.groupId, userId)
-      if (!canChange(await loadExpense(id, tx), userId))
-        throw new HttpError(403, "This split is read-only")
+  /** A deletion keeps the final snapshot and all independent payments. */
+  async remove(id: string, userId: string, expected?: number) {
+    const event = await db.transaction(async (tx) => {
+      const { bill, prior, version } = await editable(tx, id, userId)
+      requireVersion(version, expected)
+      const saved: History.Event = {
+        expenseId: id,
+        groupId: bill.groupId,
+        performedBy: userId,
+        action: "deleted",
+        // A group note is broadcast to everyone. Omit the details if they
+        // would repeat a version that a returning member cannot see.
+        hideDetails:
+          !!bill.groupId &&
+          (await History.hasVisibilityGap(
+            tx,
+            bill.groupId,
+            bill.createdAt,
+            bill.updatedAt
+          )),
+        version: version + 1,
+        snapshot: prior,
+      }
+      await History.record(tx, saved, prior)
       await tx.delete(splitExpenses).where(eq(splitExpenses.id, id))
+      return saved
     })
-    await this.announce(
-      "deleted",
-      userId,
-      expense,
-      expense.participants.map((p) => p.userId)
-    )
+    await this.announce(event, event.snapshot)
   }
 
   async details(id: string, userId: string) {
-    const { participants, ...expense } = await loadExpense(id)
+    const { participants, historyCount, ...expense } = await db.transaction(
+      async (tx) => {
+        if (!(await canViewSplitExpense(id, userId, tx)))
+          throw new HttpError(404, "Split not found")
+        const bill = await loadExpense(id, tx)
+        return {
+          ...bill,
+          historyCount: await History.historyCount(tx, id, userId),
+        }
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" }
+    )
     const [people, [group], { rows }] = await Promise.all([
       getPeople([
         ...participants.map((p) => p.userId),
@@ -246,6 +340,8 @@ class SplitService {
       createdAt: expense.createdAt,
       updatedAt: expense.updatedAt,
       canEdit: canChange(expense, userId),
+      version: canChange(expense, userId) ? expense.version || 1 : historyCount,
+      historyCount,
       participants: participants.map((p) => ({
         userId: p.userId,
         name: nameOf(p.userId),
@@ -610,11 +706,10 @@ class SplitService {
   private async checkRoster(
     tx: Executor,
     groupId: string,
-    userId: string,
+    memberIds: string[],
     input: SplitInput,
     originalDate?: string
   ) {
-    const { memberIds } = await lockGroup(tx, groupId, userId)
     const people = [input.paidBy, ...input.participants.map((p) => p.userId)]
     if (people.some((id) => !memberIds.includes(id)))
       throw new HttpError(403, "Only current group members can be included")
@@ -638,73 +733,60 @@ class SplitService {
     }
   }
 
-  private async saveShares(
-    ex: Executor,
+  private shareRows(
     splitExpenseId: string,
     { participants, splitType, paidBy }: SplitInput,
     shares: number[]
   ) {
-    await ex.insert(splitExpenseParticipants).values(
-      participants.map(({ userId, value }, i) => ({
-        splitExpenseId,
-        userId,
-        amountOwed: toRupees(shares[i]).toFixed(2),
-        splitValue: splitType === "equal" ? null : String(value ?? 0),
-        isPayer: userId === paidBy,
-      }))
-    )
+    return participants.map(({ userId, value }, i) => ({
+      splitExpenseId,
+      userId,
+      amountOwed: toRupees(shares[i]).toFixed(2),
+      splitValue: splitType === "equal" ? null : Number(value ?? 0).toFixed(2),
+      isPayer: userId === paidBy,
+    }))
   }
 
-  /** Feed entry, push and group note for a change to an expense. */
-  private async announce(
-    what: "created" | "updated" | "deleted",
-    userId: string,
-    expense: {
-      id: string
-      groupId: string | null
-      description: string
-      totalAmount: string
-      paidBy: string
-    },
-    participantIds: string[]
-  ) {
-    const name = await getName(userId)
-    const amount = formatRupees(toPaise(expense.totalAmount))
-    const verb = { created: "Added", updated: "Edited", deleted: "Deleted" }[
-      what
-    ]
-    const text = `${verb} ${expense.description} (${amount})`
-    const everyone = [...participantIds, expense.paidBy, userId]
-    const splitExpenseId = what === "deleted" ? null : expense.id
-
-    await ActivityService.log({
-      userId,
-      groupId: expense.groupId,
-      audience: everyone,
-      splitExpenseId,
-      action: `expense_${what}`,
-      description: text,
-      metadata: {
-        description: expense.description,
-        totalAmount: Number(expense.totalAmount),
-        paidBy: expense.paidBy,
-      },
-      push: {
-        to: everyone,
-        title: expense.description,
-        body: `${name} ${verb.toLowerCase()} ${expense.description} (${amount})`,
-        type: what === "created" ? "split_expense" : `expense_${what}`,
-        data: splitExpenseId ? { splitExpenseId } : {},
-      },
-    })
-    if (expense.groupId) {
-      const type = what === "created" ? "expense_added" : `expense_${what}`
-      await GroupChatService.addNote(expense.groupId, userId, type, text, {
-        splitExpenseId,
-        amount: Number(expense.totalAmount),
-        description: expense.description,
-        paidBy: expense.paidBy,
-      })
+  private async announce(event: History.Event, prior?: ExpenseSnapshot) {
+    const { action, groupId, expenseId, performedBy, snapshot: s } = event
+    if (!performedBy) return
+    const name = await getName(performedBy)
+    const type = action === "created" ? "split_expense" : "expense_" + action
+    await Promise.all(
+      History.notifications(event, name, prior).map(({ id, title, body }) =>
+        sendPushNotification(
+          id,
+          title,
+          body,
+          { type, splitExpenseId: expenseId },
+          type,
+          { inbox: false }
+        )
+      )
+    )
+    if (groupId) {
+      const verb =
+        action === "created"
+          ? "Added"
+          : action === "updated"
+            ? "Edited"
+            : "Deleted"
+      await GroupChatService.addNote(
+        groupId,
+        performedBy,
+        action === "created" ? "expense_added" : type,
+        event.hideDetails
+          ? "Deleted an expense"
+          : `${verb} ${s.description} (${formatRupees(toPaise(s.totalAmount))})`,
+        event.hideDetails
+          ? undefined
+          : {
+              splitExpenseId: expenseId,
+              amount: s.totalAmount,
+              description: s.description,
+              paidBy: s.paidBy,
+            }
+      )
     }
   }
 
