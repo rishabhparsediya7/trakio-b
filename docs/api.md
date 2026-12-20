@@ -13,13 +13,18 @@ payments by `services/balanceService.ts`, and every screen reads from it.
 | Method | Path | What it does |
 | --- | --- | --- |
 | POST | `/api/split/create` | New expense. `splitType`: `equal`, `exact`, `percent`, `shares`, `adjust`. Each participant sends `value` (amount, percent, share count or extra); the server works out the shares. |
-| GET | `/api/split/details/:id` | One expense with everyone's share and `canEdit`. |
-| PUT | `/api/split/:id` | Edit an expense (creator or payer). |
-| DELETE | `/api/split/:id` | Delete an expense (creator or payer). Payments stay, so the balance shifts back. |
+| GET | `/api/split/details/:id` | One expense with each share, `canEdit`, `version` and the viewer’s `historyCount`. |
+| GET | `/api/split/:id/history` | Read-only `expense`, `history` (newest first), `totalVersions`, `removed` and `isDeleted`. |
+| PUT | `/api/split/:id` | The creator or payer can edit. Include the `version` from details in the request body. |
+| DELETE | `/api/split/:id?version=3` | Use the version from details to delete an expense (creator or payer). Payments stay, so the balance shifts back. |
 | GET | `/api/split/entries` | Expenses and payments in one list. `?groupId`, `?friendId`, `?search`, `?page`, `?limit`. Returns `{ entries, hasMore }`; each entry has `addedAt`, and with `friendId` also `theirShare`. |
 | POST | `/api/split/settle` | Record a payment with a friend: `{ friendId, groupId?, amount?, note? }`. No `groupId` covers everything between you; `groupId: null` only what is outside groups; no `amount` settles in full. Returns a `batchId`. |
 | DELETE | `/api/split/settle/:batchId` | Undo a settle-up. |
 | POST | `/api/split/remind` | Remind someone who owes you. Once a day per person. People who haven't joined yet get an email. |
+
+Missing or stale versions return 409. Reload details before editing again. A save with no changes keeps the existing version. Migration `0013` records existing splits as a baseline. New splits start with creation. History entries show the actor, time and each changed field with before and after values.
+
+For a direct split, losing access leaves a removal entry and the last visible state. Rejoining does not reveal edits from the gap. Group history follows group membership and the existing **Delete group for me** rule. If live details return 404, Activity can still use `metadata.expenseId` to open the history endpoint. It also returns 404 when there is no visible history.
 
 ## Groups
 

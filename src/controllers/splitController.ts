@@ -1,6 +1,7 @@
 import { body, param, query } from "express-validator"
 import SplitService from "../services/splitService"
 import { readGroup, canViewSplitExpense } from "../services/groupHistory"
+import { getHistory } from "../services/expenseHistoryService"
 import { handle, HttpError, paging, validate } from "../utils/http"
 import { SPLIT_TYPES } from "../utils/money"
 
@@ -58,6 +59,7 @@ export const createSplit = [
 export const updateSplit = [
   ...validate([
     param("id").isUUID().withMessage("Invalid split"),
+    body("version").optional().isInt({ min: 1 }).toInt(),
     ...splitFields,
   ]),
   handle((req) => SplitService.update(req.params.id, req.userId, req.body)),
@@ -70,13 +72,21 @@ const requireVisible = async (id: string, userId: string) => {
 }
 
 export const getSplit = handle(async (req) => {
-  await requireVisible(req.params.id, req.userId)
   return SplitService.details(req.params.id, req.userId)
 })
 
+export const splitHistory = [
+  ...validate([param("id").isUUID().withMessage("Invalid split")]),
+  handle((req) => getHistory(req.params.id, req.userId)),
+]
+
 export const deleteSplit = handle(async (req) => {
   await requireVisible(req.params.id, req.userId)
-  await SplitService.remove(req.params.id, req.userId)
+  await SplitService.remove(
+    req.params.id,
+    req.userId,
+    Number(req.query.version)
+  )
 })
 
 export const listEntries = [
