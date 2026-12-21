@@ -93,7 +93,7 @@ All money logic lives in `services/balanceService.ts`, and every screen reads fr
 - **Simplify debts** is a per-group setting. When it's on, a group's debts are reduced with a greedy match (biggest debtor pays biggest creditor), so it needs as few payments as possible.
 - **Per friend,** your balance is broken into parts: one per group, plus "just you two" for splits outside groups. Settling with no group covers all of them.
 - **Settle-up takes a Postgres advisory lock** on the pair of people, so a double tap can't record the same payment twice.
-- **People who haven't joined** are kept as placeholder users (found by email). Splits and balances work for them straight away, reminders go out by email, and signing up later with that email turns the placeholder into their real account with all its history.
+- **People who haven't joined** are kept as placeholder users found by email. Direct expenses with invited contacts are provisional. Signing up claims the identity, and accepting the invitation activates its previous expenses and payments. Declined records remain in the inviter’s history.
 
 ## Database and migrations
 

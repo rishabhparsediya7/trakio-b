@@ -22,6 +22,8 @@ payments by `services/balanceService.ts`, and every screen reads from it.
 | DELETE | `/api/split/settle/:batchId` | Undo a settle-up. |
 | POST | `/api/split/remind` | Remind someone who owes you. Once a day per person. People who haven't joined yet get an email. |
 
+New direct expenses require accepted friendships between the creator and selected people, and between the payer and borrowers. An invitation sent to an unregistered contact permits provisional expenses with that inviter. Registration stops additional direct splitting until acceptance. Prior registered non-friend balances remain settleable. Group splits follow membership.
+
 Missing or stale versions return 409. Reload details before editing again. A save with no changes keeps the existing version. Migration `0013` records existing splits as a baseline. New splits start with creation. History entries show the actor, time and each changed field with before and after values.
 
 For a direct split, losing access leaves a removal entry and the last visible state. Rejoining does not reveal edits from the gap. Group history follows group membership and the existing **Delete group for me** rule. If live details return 404, Activity can still use `metadata.expenseId` to open the history endpoint. It also returns 404 when there is no visible history.
@@ -50,13 +52,13 @@ There is no group-wide delete route.
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/friends` | Home balance and the people list: `{ summary, people }`. Each person has `balance`, `parts` (per group, `null` for just you two), `isFriend`, `isPlaceholder`, `relation` (`friend`, `sent`, `received` or `null`) and the last chat message. People you invited by email are listed too. |
-| GET | `/api/friends/requests` | `{ received, sent }`, newest first. Each has `isPlaceholder` (an email invite to someone not on Trakio) and `createdAt`. |
+| GET | `/api/friends` | Home balance and the people list: `{ summary, people, pendingInvitations }`. Each person has `balance`, `parts` (per group, `null` for just you two), `isFriend`, `isPlaceholder`, `relation` (`friend`, `sent`, `received` or `null`) and the last chat message. People you invited by email are listed too. |
+| GET | `/api/friends/requests` | `{ received, sent }`, newest first. Each has `isPlaceholder` (an email invite to someone not on Trakio) and `createdAt`. Incoming requests with provisional expenses include `review` with entries, balance and a review token. |
 | GET | `/api/friends/suggestions` | People you share a group or split with, or who asked you, who aren't friends yet: `relation` and the shared `groups`. |
-| POST | `/api/friends/request` | `{ friendId }` → `{ result }`: `sent`, `friend` (they had asked you, so it's accepted) or `invited` (not on Trakio: the invite email goes out, again on a repeat). Never fails on a repeat. |
-| POST | `/api/friends/invite` | `{ email, name? }`: a request to whoever owns the email, or an invite. Returns `{ person, result }`. When an invited person signs up, everyone who invited them becomes their friend. |
+| POST | `/api/friends/request` | `{ friendId }` → `{ result }`: `sent`, `friend` (they had asked you, so it's accepted) or `invited` (not on Trakio: the invite email goes out, again on a repeat). Repeating a request is safe. Invitations with provisional entries require review before acceptance. |
+| POST | `/api/friends/invite` | `{ email, name? }`: a request to whoever owns the email, or an invite. Returns `{ person, result }`. An invited person reviews and accepts each connection after registering. |
 | POST | `/api/friends/cancel` | `{ friendId }`: take back a request or invite you sent. |
-| POST | `/api/friends/respond` | `{ friendId, action: "accept" \| "reject" }`. A decline sends no notification. |
+| POST | `/api/friends/respond` | `{ friendId, action: "accept" \| "reject", reviewToken? }`. Include the current review token when accepting earlier expenses. A decline keeps the inviter’s records in history and clears their provisional balance. |
 | GET | `/api/users/search?q=` | People you know by name or email; anyone else only by full email or phone. Each result has `relation`. |
 | POST | `/api/users/resolve-contact` | Find someone by email, or add them as invited. |
 | GET | `/api/users/me` | Your profile. |
