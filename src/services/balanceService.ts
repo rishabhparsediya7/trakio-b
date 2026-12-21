@@ -1,5 +1,6 @@
 import { sql, SQL } from "drizzle-orm"
 import { db } from "../db"
+import { visibleDirectEntry, countDirectEntry } from "./directInvitations"
 import {
   duringMembership,
   previouslySettled,
@@ -41,7 +42,8 @@ export interface Part {
 const loadLines = async (
   scope: SQL,
   ex: Executor,
-  historyOf?: string
+  historyOf?: string,
+  viewer?: string
 ): Promise<Line[]> => {
   const { rows } = await ex.execute(sql`
     SELECT l.group_id AS "groupId", l.debtor, l.creditor,
@@ -51,11 +53,11 @@ const loadLines = async (
       SELECT e.group_id, p.user_id AS debtor, e.paid_by AS creditor, p.amount_owed AS amount, e.created_at AS recorded
       FROM "splitExpenseParticipants" p
       JOIN "splitExpenses" e ON e.id = p.split_expense_id
-      WHERE p.user_id <> e.paid_by ${historyOf ? sql`AND ${visibleExpense(historyOf, sql`e`)}` : sql``}
+      WHERE p.user_id <> e.paid_by ${viewer ? sql`AND ${visibleDirectEntry(viewer, "expense", sql`e.id`)} AND ${countDirectEntry("expense", sql`e.id`, sql`p.user_id`, sql`e.paid_by`)}` : sql``} ${historyOf ? sql`AND ${visibleExpense(historyOf, sql`e`)}` : sql``}
       UNION ALL
       -- Paying someone is the same as them owing you that much.
       SELECT group_id, payee_id, payer_id, amount, settled_at FROM settlements s
-      ${historyOf ? sql`WHERE ${duringMembership(historyOf, sql`s.group_id`, sql`s.settled_at`)}` : sql``}
+      WHERE TRUE ${viewer ? sql`AND (s.group_id IS NOT NULL OR (${visibleDirectEntry(viewer, "payment", sql`s.batch_id`)} AND ${countDirectEntry("payment", sql`s.batch_id`, sql`s.payer_id`, sql`s.payee_id`)}))` : sql``} ${historyOf ? sql`AND ${duringMembership(historyOf, sql`s.group_id`, sql`s.settled_at`)}` : sql``}
     ) l
     WHERE ${scope}
     GROUP BY 1, 2, 3, 5
@@ -163,7 +165,9 @@ export const getPositions = async (userId: string, ex: Executor = db) => {
     await loadLines(
       sql`(l.group_id IS NULL AND (l.debtor = ${userId} OR l.creditor = ${userId}))
           OR l.group_id IN (${groupsOf(userId)})`,
-      ex
+      ex,
+      undefined,
+      userId
     ),
     (
       await ex.execute(sql`

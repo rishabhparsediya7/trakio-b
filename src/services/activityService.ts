@@ -3,6 +3,7 @@ import { db } from "../db"
 import { activityLogs, groupMembers, users } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
 import { duringMembership } from "./groupHistory"
+import { visibleDirectEntry } from "./directInvitations"
 import { getPeople } from "./peopleService"
 
 interface Activity {
@@ -27,6 +28,16 @@ const visibleTo = (userId: string) =>
   or(
     and(
       sql`${activityLogs.groupId} IS NULL`,
+      visibleDirectEntry(
+        userId,
+        "expense",
+        sql`COALESCE(${activityLogs.metadata}::jsonb->>'expenseId',${activityLogs.splitExpenseId}::text)`
+      ),
+      visibleDirectEntry(
+        userId,
+        "payment",
+        sql`${activityLogs.metadata}::jsonb->>'batchId'`
+      ),
       or(
         eq(activityLogs.userId, userId),
         eq(activityLogs.targetUserId, userId),

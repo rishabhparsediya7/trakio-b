@@ -1,3 +1,4 @@
+import { visibleDirectEntry } from "./directInvitations"
 import { inArray, sql } from "drizzle-orm"
 import { db } from "../db"
 import { users } from "../db/schema"
@@ -57,12 +58,12 @@ export const knownPeople = (userId: string) => sql`
 export const splitPartners = (userId: string) => sql`
   SELECT other.user_id AS id FROM "splitExpenseParticipants" other
     JOIN "splitExpenses" e ON e.id = other.split_expense_id AND e.group_id IS NULL
-    WHERE e.paid_by = ${userId} OR EXISTS (
+    WHERE ${visibleDirectEntry(userId, "expense", sql`e.id`)} AND (e.paid_by = ${userId} OR EXISTS (
       SELECT 1 FROM "splitExpenseParticipants" mine
-      WHERE mine.split_expense_id = e.id AND mine.user_id = ${userId})
+      WHERE mine.split_expense_id = e.id AND mine.user_id = ${userId}))
   UNION SELECT e.paid_by FROM "splitExpenses" e
     JOIN "splitExpenseParticipants" mine ON mine.split_expense_id = e.id
-    WHERE mine.user_id = ${userId} AND e.group_id IS NULL
+    WHERE mine.user_id = ${userId} AND e.group_id IS NULL AND ${visibleDirectEntry(userId, "expense", sql`e.id`)}
 `
 
 export type Relation = "friend" | "sent" | "received" | null
