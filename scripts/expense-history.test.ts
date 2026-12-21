@@ -63,6 +63,11 @@ test("shared expense history, visibility boundaries and edit conflicts", async (
       )
       .returning()
   ).map((u) => u.id)
+  await db
+    .insert(schema.friends)
+    .values(
+      [b, c].map((friendId) => ({ userId: a, friendId, status: "accepted" }))
+    )
   const bill = {
     description: "Dinner",
     totalAmount: 1000,

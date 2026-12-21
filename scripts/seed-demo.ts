@@ -9,11 +9,13 @@
  * Demo people use @demo.trakio.test addresses and can't sign in. Nothing is
  * emailed or pushed: rows are written straight to the database from .env.
  */
-import { and, eq, inArray, like, sql } from "drizzle-orm"
+import { and, eq, inArray, like, or, sql } from "drizzle-orm"
 import { db } from "../src/db"
 import {
   activityLogs,
   expenses,
+  expenseHistory,
+  provisionalEntries,
   friends,
   groupDepartures,
   groupMembers,
@@ -116,6 +118,20 @@ async function reset() {
     .from(splitExpenseParticipants)
     .where(inArray(splitExpenseParticipants.userId, ids))
   await db.transaction(async (tx) => {
+    const demoInvitations = or(
+      inArray(provisionalEntries.inviteeId, ids),
+      inArray(provisionalEntries.inviterId, ids)
+    )
+    await tx.delete(expenseHistory).where(
+      inArray(
+        expenseHistory.expenseId,
+        tx
+          .select({ id: provisionalEntries.entryId })
+          .from(provisionalEntries)
+          .where(and(eq(provisionalEntries.kind, "expense"), demoInvitations))
+      )
+    )
+    await tx.delete(provisionalEntries).where(demoInvitations)
     if (splitRows.length)
       await tx.delete(splitExpenses).where(
         inArray(
@@ -234,6 +250,11 @@ async function seed() {
       .insert(friends)
       .values({ userId: id.esha, friendId: id.me, status: "pending" })
 
+    await tx
+      .insert(friends)
+      .values({ userId: id.me, friendId: id.farah, status: "pending" })
+      .onConflictDoNothing()
+
     // ---- Helpers -----------------------------------------------------------
     const log = (values: typeof activityLogs.$inferInsert) =>
       tx.insert(activityLogs).values(values)
@@ -304,6 +325,36 @@ async function seed() {
           createdAt: o.at,
         }))
       )
+      if (!o.group && o.among.includes("farah")) {
+        await tx.insert(provisionalEntries).values({
+          kind: "expense",
+          entryId: e.id,
+          inviteeId: id.farah,
+          inviterId: id.me,
+        })
+        await tx.insert(expenseHistory).values({
+          expenseId: e.id,
+          action: "created",
+          version: 1,
+          performedBy: id[o.payer],
+          createdAt: o.at,
+          snapshot: {
+            description: o.what,
+            totalAmount: o.total,
+            paidBy: id[o.payer],
+            createdBy: id[o.payer],
+            createdAt: o.at,
+            expenseDate: o.at,
+            categoryId: catId(o.cat),
+            splitType: "equal",
+            participants: o.among.map((k, i) => ({
+              userId: id[k],
+              amountOwed: shares[i],
+              value: null,
+            })),
+          },
+        })
+      }
       await log({
         userId: id[o.payer],
         groupId: o.group ?? null,
@@ -312,6 +363,7 @@ async function seed() {
         action: "expense_created",
         description: `Added ${o.what} (${rupees(o.total)})`,
         metadata: JSON.stringify({
+          expenseId: e.id,
           description: o.what,
           totalAmount: o.total,
           paidBy: id[o.payer],
