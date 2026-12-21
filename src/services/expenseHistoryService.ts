@@ -13,6 +13,7 @@ import { formatRupees, toPaise, toRupees } from "../utils/money"
 import { at } from "../utils/time"
 import type { Executor } from "./balanceService"
 import { duringMembership } from "./groupHistory"
+import { visibleDirectEntry } from "./directInvitations"
 import { getPeople } from "./peopleService"
 
 type Row = typeof expenseHistory.$inferSelect
@@ -218,7 +219,7 @@ const visibleRows = (id: string, viewer: string) => sql`
   FROM "expenseHistory" h
   LEFT JOIN "expenseHistory" prev ON h.group_id IS NULL AND prev.expense_id=h.expense_id AND prev.version=h.version-1
   WHERE h.expense_id=${id} AND (
-    (h.group_id IS NULL AND (${directAccess(viewer, "h")} OR ${directAccess(viewer, "prev")}))
+    (h.group_id IS NULL AND ${visibleDirectEntry(viewer, "expense", sql`h.expense_id`)} AND (${directAccess(viewer, "h")} OR ${directAccess(viewer, "prev")}))
     OR (h.group_id IS NOT NULL AND (
       EXISTS(SELECT 1 FROM "groupMembers" m WHERE m."groupId"=h.group_id AND m."userId"=${viewer})
       OR EXISTS(SELECT 1 FROM "groupDepartures" d WHERE d.group_id=h.group_id AND d.user_id=${viewer}

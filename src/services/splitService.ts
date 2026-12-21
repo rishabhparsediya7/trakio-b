@@ -30,6 +30,7 @@ import {
 import { sendReminderEmail, sendSplitInviteEmail } from "../utils/sendMail"
 import { containing } from "../utils/text"
 import * as History from "./expenseHistoryService"
+import * as Direct from "./directInvitations"
 import ActivityService from "./activityService"
 import { Executor, getPositions, Part, sumParts } from "./balanceService"
 import BudgetService from "./budgetService"
@@ -138,6 +139,11 @@ async function editable(tx: Executor, id: string, userId: string) {
     .where(eq(splitExpenses.id, id))
   if (!row) throw new HttpError(404, "Split not found")
   const roster = row.groupId ? await lockGroup(tx, row.groupId, userId) : null
+  if (!row.groupId) {
+    await Direct.lockDirectLedger(tx)
+    if (!(await Direct.canSeeEntry(tx, userId, "expense", id)))
+      throw new HttpError(404, "Split not found")
+  }
   await tx
     .select({ id: splitExpenses.id })
     .from(splitExpenses)
@@ -182,6 +188,7 @@ class SplitService {
         const { memberIds } = await lockGroup(tx, groupId, userId)
         await this.checkRoster(tx, groupId, memberIds, input)
       }
+      if (!groupId) await Direct.lockDirectLedger(tx)
       const [created] = await tx
         .insert(splitExpenses)
         .values({
@@ -203,6 +210,16 @@ class SplitService {
         action: "created",
         snapshot: History.snapshot(created, people),
       }
+      if (!groupId) {
+        const contacts = await Direct.validateDirect(tx, userId, saved.snapshot)
+        await Direct.recordProvisional(
+          tx,
+          "expense",
+          created.id,
+          userId,
+          contacts
+        )
+      }
       await History.record(tx, saved)
       return { saved, created }
     })
@@ -211,9 +228,10 @@ class SplitService {
     const ids = input.participants.map((p) => p.userId)
     await this.announce(event.saved)
     this.checkBudgets("added", userId, event.created, input, shares)
-    this.inviteNewPeople(userId, input.description, ids).catch((error) =>
-      console.error("Invite emails failed:", error)
-    )
+    if (groupId)
+      this.inviteNewPeople(userId, input.description, ids).catch((error) =>
+        console.error("Invite emails failed:", error)
+      )
     return this.details(event.created.id, userId)
   }
 
@@ -236,6 +254,16 @@ class SplitService {
       const people = this.shareRows(id, input, shares)
       const next = History.snapshot({ ...bill, ...columns }, people)
       if (!History.changes(prior, next).length) return null
+      if (!bill.groupId) {
+        const contacts = await Direct.validateDirect(
+          tx,
+          userId,
+          next,
+          prior,
+          id
+        )
+        await Direct.recordProvisional(tx, "expense", id, userId, contacts)
+      }
       const [updated] = await tx
         .update(splitExpenses)
         .set({ ...columns, updatedAt: sql`clock_timestamp()` })
@@ -300,8 +328,12 @@ class SplitService {
         if (!(await canViewSplitExpense(id, userId, tx)))
           throw new HttpError(404, "Split not found")
         const bill = await loadExpense(id, tx)
+        const { rows: provisionalContacts } = await tx.execute(
+          sql`SELECT invitee_id AS "userId",status FROM "provisionalEntries" WHERE kind='expense' AND entry_id=${id} AND status<>'accepted'`
+        )
         return {
           ...bill,
+          provisionalContacts,
           historyCount: await History.historyCount(tx, id, userId),
         }
       },
@@ -341,6 +373,7 @@ class SplitService {
       updatedAt: expense.updatedAt,
       canEdit: canChange(expense, userId),
       version: canChange(expense, userId) ? expense.version || 1 : historyCount,
+      provisionalContacts: expense.provisionalContacts,
       historyCount,
       participants: participants.map((p) => ({
         userId: p.userId,
@@ -367,8 +400,12 @@ class SplitService {
     const inPayment = (id: string) =>
       sql`(s.payer_id = ${id} OR s.payee_id = ${id})`
 
-    const expenseScope: SQL[] = []
-    const paymentScope: SQL[] = []
+    const expenseScope: SQL[] = [
+      Direct.visibleDirectEntry(userId, "expense", sql`x.id`),
+    ]
+    const paymentScope: SQL[] = [
+      sql`(s.group_id IS NOT NULL OR ${Direct.visibleDirectEntry(userId, "payment", sql`s.batch_id`)})`,
+    ]
     if (groupId) {
       expenseScope.push(
         sql`x.group_id = ${groupId} AND ${visibleExpense(userId, sql`x`)}`
@@ -480,6 +517,7 @@ class SplitService {
   ) {
     const batchId = crypto.randomUUID()
     const payments = await db.transaction(async (tx) => {
+      await Direct.lockDirectLedger(tx)
       // Two taps, or both people tapping at once, must not pay twice.
       const pair = [userId, friendId].sort().join("|")
       await tx.execute(
@@ -496,7 +534,7 @@ class SplitService {
       if (parts.length === 0) throw new HttpError(400, "Nothing to settle")
 
       const paying = this.allocate(parts, amount)
-      return tx
+      const saved = await tx
         .insert(settlements)
         .values(
           paying.map(({ groupId, paise }) => ({
@@ -511,6 +549,9 @@ class SplitService {
           }))
         )
         .returning()
+      if (saved.some((p) => !p.groupId))
+        await Direct.recordPayment(tx, batchId, userId, friendId)
+      return saved
     })
 
     await this.announcePayments("created", userId, payments)
@@ -529,10 +570,22 @@ class SplitService {
   /** Takes back a settle-up. Either of the two people can. */
   async undoSettle(batchId: string, userId: string) {
     const removed = await db.transaction(async (tx) => {
+      await Direct.lockDirectLedger(tx)
+      const directVisible = await Direct.canSeeEntry(
+        tx,
+        userId,
+        "payment",
+        batchId
+      )
       const payments = await tx
         .select()
         .from(settlements)
-        .where(eq(settlements.batchId, batchId))
+        .where(
+          and(
+            eq(settlements.batchId, batchId),
+            directVisible ? undefined : sql`${settlements.groupId} IS NOT NULL`
+          )
+        )
         .for("update")
       if (
         payments.length === 0 ||
@@ -549,7 +602,10 @@ class SplitService {
         .from(settlements)
         .where(
           and(
-            eq(settlements.batchId, batchId),
+            inArray(
+              settlements.id,
+              payments.map((p) => p.id)
+            ),
             lockedPayment(sql`${settlements}`)
           )
         )
@@ -559,7 +615,12 @@ class SplitService {
           403,
           "This payment is part of a former member’s history"
         )
-      await tx.delete(settlements).where(eq(settlements.batchId, batchId))
+      await tx.delete(settlements).where(
+        inArray(
+          settlements.id,
+          payments.map((p) => p.id)
+        )
+      )
       return payments
     })
     await this.announcePayments("deleted", userId, removed)
@@ -567,7 +628,16 @@ class SplitService {
 
   /** Nudges someone who owes you, at most once a day. */
   async remind(userId: string, friendId: string) {
-    const owed = sumParts((await getPositions(userId)).get(friendId))
+    const parts = (await getPositions(userId)).get(friendId) ?? []
+    const { rows } =
+      await db.execute(sql`SELECT 1 FROM "provisionalEntries" i JOIN users u ON u.id=i.invitee_id
+      WHERE i.inviter_id=${userId} AND i.invitee_id=${friendId} AND i.status='pending' AND NOT u."isPlaceholder" LIMIT 1`)
+    if (rows.length && parts.some((p) => !p.groupId))
+      throw new HttpError(
+        403,
+        "Wait for the invitation to be accepted before reminding them"
+      )
+    const owed = sumParts(parts)
     if (owed <= 0) throw new HttpError(400, "They don't owe you anything")
 
     const [recent] = await db
@@ -671,7 +741,11 @@ class SplitService {
     try {
       const name = await getName(userId)
       for (const [i, person] of participants.entries()) {
-        if (!shares[i]) continue
+        if (
+          !shares[i] ||
+          !(await Direct.canSeeEntry(db, person.userId, "expense", expense.id))
+        )
+          continue
         await BudgetService.check(person.userId, {
           categories: [expense.category],
           dates: [expense.expenseDate ?? undefined],
@@ -753,15 +827,22 @@ class SplitService {
     const name = await getName(performedBy)
     const type = action === "created" ? "split_expense" : "expense_" + action
     await Promise.all(
-      History.notifications(event, name, prior).map(({ id, title, body }) =>
-        sendPushNotification(
-          id,
-          title,
-          body,
-          { type, splitExpenseId: expenseId },
-          type,
-          { inbox: false }
-        )
+      History.notifications(event, name, prior).map(
+        async ({ id, title, body }) => {
+          if (
+            !groupId &&
+            !(await Direct.canSeeEntry(db, id, "expense", expenseId))
+          )
+            return
+          return sendPushNotification(
+            id,
+            title,
+            body,
+            { type, splitExpenseId: expenseId },
+            type,
+            { inbox: false }
+          )
+        }
       )
     )
     if (groupId) {
@@ -833,7 +914,15 @@ class SplitService {
     // One ping for the whole settle-up, with what it came to overall.
     const friendId =
       payments[0].payerId === userId ? payments[0].payeeId : payments[0].payerId
-    const total = payments.reduce(
+    const visible = await Direct.canSeeEntry(
+      db,
+      friendId,
+      "payment",
+      payments[0].batchId
+    )
+    const delivered = payments.filter((p) => p.groupId || visible)
+    if (!delivered.length) return
+    const total = delivered.reduce(
       (sum, p) => sum + (p.payerId === userId ? 1 : -1) * toPaise(p.amount),
       0
     )

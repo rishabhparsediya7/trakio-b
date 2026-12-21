@@ -10,6 +10,7 @@ import {
 import { isUuid } from "../utils/access"
 import { HttpError } from "../utils/http"
 import type { Executor } from "./balanceService"
+import { visibleDirectEntry } from "./directInvitations"
 
 export const openDeparture = (userId: string) =>
   and(
@@ -48,7 +49,7 @@ export const duringMembership = (userId: string, group: SQL, at: SQL) =>
 
 export const visibleExpense = (userId: string, alias: SQL) =>
   sql`${duringMembership(userId, sql`${alias}.group_id`, sql`${alias}.created_at`)}
-      AND ${duringMembership(userId, sql`${alias}.group_id`, sql`${alias}.updated_at`)}`
+      AND ${duringMembership(userId, sql`${alias}.group_id`, sql`${alias}.updated_at`)} AND ${visibleDirectEntry(userId, "expense", sql`${alias}.id`)}`
 
 /** Serialize group membership changes with ledger writes, including undo. */
 export const lockGroup = async (
