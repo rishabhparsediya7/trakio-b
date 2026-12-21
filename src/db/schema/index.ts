@@ -266,6 +266,38 @@ export const friends = pgTable(
   ]
 )
 
+// Records written on behalf of an unregistered contact. Keep the decision
+// independent of the friendship so declining or cancelling cannot expose debt.
+export const provisionalEntries = pgTable(
+  "provisionalEntries",
+  {
+    kind: text().$type<"expense" | "payment">().notNull(),
+    entryId: uuid("entry_id").notNull(),
+    inviteeId: uuid("invitee_id").notNull(),
+    inviterId: uuid("inviter_id").notNull(),
+    status: text()
+      .$type<"pending" | "accepted" | "declined">()
+      .default("pending")
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.kind, table.entryId, table.inviteeId] }),
+    index("provisionalEntries_invitation_idx").on(
+      table.inviteeId,
+      table.inviterId,
+      table.status
+    ),
+    check(
+      "provisionalEntries_kind_check",
+      sql`${table.kind} IN ('expense','payment')`
+    ),
+    check(
+      "provisionalEntries_status_check",
+      sql`${table.status} IN ('pending','accepted','declined')`
+    ),
+  ]
+)
+
 // ======================================
 // Group Tables
 // ======================================
