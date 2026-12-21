@@ -8,7 +8,7 @@ import { csvCell } from "../utils/text"
 import ActivityService from "./activityService"
 import { Debt, debtsOf, getGroupLines, netsOf } from "./balanceService"
 import GroupChatService from "./groupChatService"
-import { getName, getPeople } from "./peopleService"
+import { getName, getPeople, getRelations } from "./peopleService"
 import {
   lockGroup,
   openDeparture,
@@ -193,9 +193,9 @@ class GroupService {
       ...memberIds,
       ...[...nets].filter(([, net]) => net !== 0).map(([id]) => id),
     ]
-    const people = await getPeople([
-      ...everyone,
-      ...(paid as any[]).map((row) => row.userId),
+    const [people, relations] = await Promise.all([
+      getPeople([...everyone, ...(paid as any[]).map((row) => row.userId)]),
+      getRelations(userId),
     ])
     const perMember = (paid as any[]).map((row) => ({
       ...row,
@@ -209,6 +209,7 @@ class GroupService {
       members: [...new Set(everyone)].map((id) => ({
         ...people.get(id)!,
         isMember: memberIds.includes(id),
+        relation: relations.get(id) ?? null,
         net: toRupees(nets.get(id) ?? 0),
       })),
       debts: debts.map(({ from, to, paise }) => ({

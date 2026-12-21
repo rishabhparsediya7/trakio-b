@@ -5,6 +5,7 @@ import { userKeys, messages, users, groupMembers } from "./db/schema"
 import { eq } from "drizzle-orm"
 import { sendPushNotification } from "./firebaseAdmin"
 import GroupChatService from "./services/groupChatService"
+import { getRelations } from "./services/peopleService"
 import { isGroupMember, isUuid } from "./utils/access"
 import { HttpError } from "./utils/http"
 import { verifyAccessToken } from "./utils/jwt"
@@ -100,6 +101,7 @@ export function initSocket(server: any) {
         console.log(`📨 Encrypted message from ${senderId} to ${receiverId}`)
 
         try {
+          if ((await getRelations(senderId)).get(receiverId) !== "friend") return
           const keyResult = await db
             .select({ publicKey: userKeys.publicKey })
             .from(userKeys)
