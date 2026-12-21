@@ -40,11 +40,17 @@ export const inviteByEmail = [
 export const respondToRequest = [
   ...validate([
     friendId,
+    body("reviewToken").optional().isString().isLength({ min: 64, max: 64 }),
     body("action")
       .isIn(["accept", "reject"])
       .withMessage("Action must be accept or reject"),
   ]),
   handle((req) =>
-    FriendService.respond(req.userId, req.body.friendId, req.body.action)
+    FriendService.respond(
+      req.userId,
+      req.body.friendId,
+      req.body.action,
+      req.body.reviewToken
+    )
   ),
 ]

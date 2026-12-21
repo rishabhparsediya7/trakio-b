@@ -1,7 +1,7 @@
 import bcrypt from "bcrypt"
 import crypto from "crypto"
 import { sendSignupEmail, sendForgotPasswordEmail } from "../utils/sendMail"
-import FriendService from "./friendService"
+import { lockDirectLedger } from "./directInvitations"
 import { db } from "../db/index"
 import { users, otpTransactions, refreshTokens } from "../db/schema"
 import { eq, desc, and, isNull, gt } from "drizzle-orm"
@@ -98,12 +98,6 @@ async function sendSignupCode(email: string) {
   })
 }
 
-/** An invited person just joined: whoever invited them becomes a friend. */
-const welcomeInvited = (userId: string) =>
-  FriendService.acceptInvites(userId).catch((error) =>
-    console.error("Accepting invites failed:", error)
-  )
-
 class AuthService {
   async signup(
     email: string,
@@ -174,19 +168,21 @@ class AuthService {
           // Google proves ownership: claim the placeholder or unverified account
           // in place, and drop any password or session set by someone else.
           await revokeSessions(existing.id)
-          await db
-            .update(users)
-            .set({
-              firstName,
-              lastName,
-              profilePicture,
-              provider: "google",
-              passwordHash: "",
-              isEmailVerified: true,
-              isPlaceholder: false,
-            })
-            .where(eq(users.id, existing.id))
-          if (existing.isPlaceholder) await welcomeInvited(existing.id)
+          await db.transaction(async (tx) => {
+            await lockDirectLedger(tx)
+            await tx
+              .update(users)
+              .set({
+                firstName,
+                lastName,
+                profilePicture,
+                provider: "google",
+                passwordHash: "",
+                isEmailVerified: true,
+                isPlaceholder: false,
+              })
+              .where(eq(users.id, existing.id))
+          })
         }
         const tokens = await issueTokens(existing.id)
 
@@ -403,10 +399,12 @@ class AuthService {
           .returning({ id: users.id })
         userId = created.id
       } else if (existing.isPlaceholder || !existing.isEmailVerified) {
-        // Claim in place so accrued balances/expenses carry over.
-        await db.update(users).set(account).where(eq(users.id, existing.id))
+        // Claim the identity; provisional direct expenses need explicit acceptance.
+        await db.transaction(async (tx) => {
+          await lockDirectLedger(tx)
+          await tx.update(users).set(account).where(eq(users.id, existing.id))
+        })
         await revokeSessions(existing.id)
-        if (existing.isPlaceholder) await welcomeInvited(existing.id)
         userId = existing.id
       } else {
         return { success: false, message: "User already exists" }

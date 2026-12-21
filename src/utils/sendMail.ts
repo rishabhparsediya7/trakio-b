@@ -183,6 +183,6 @@ export const sendFriendInviteEmail = ({
     heading: `${inviterName} wants to split expenses with you`,
     lines: [
       "Trakio is where friends split bills and settle up.",
-      `Sign up with this email and you and ${inviterName} are friends straight away, with any shared expenses already there.`,
+      `Sign up with this email to review your invitation and any previous expenses from ${inviterName}. Accept once to become friends and start sharing expenses.`,
     ],
   })
