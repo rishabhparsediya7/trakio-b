@@ -1,5 +1,5 @@
 # Local development: `yarn db:up` starts only the database, then `yarn dev`
-# runs the API on your Mac against it. The user, password, database name and
+# starts Mailpit and runs the API on your Mac. The user, password, database name and
 # port come from .env (DB_USER, DB_PASSWORD, DB_NAME, DB_PORT).
 services:
   db:
@@ -20,10 +20,18 @@ services:
       timeout: 5s
       retries: 10
 
-  # The published API image. Not needed for `yarn dev`; start it with
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
+  # Build the API from this checkout. Not needed for `yarn dev`; start it with
   # `docker compose up -d app` to run everything in Docker.
   app:
-    image: parsediyar/expense-manager:latest
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
     container_name: trakio
     restart: always
     ports:
@@ -35,13 +43,21 @@ services:
       DB_HOST: db
       DB_PORT: 5432
       DB_SSL: "false"
+      MAIL_TRANSPORT: smtp
+      SMTP_HOST: mailpit
     depends_on:
       db:
         condition: service_healthy
+      mailpit:
+        condition: service_healthy
     volumes:
       - ./uploads:/app/uploads
-      # Uncomment the next line if you have the firebase service account key locally
-      # - ./serviceAccountKey.json:/app/serviceAccountKey.json:ro
+      - type: bind
+        source: ./serviceAccountKey.json
+        target: /app/serviceAccountKey.json
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test:
         [

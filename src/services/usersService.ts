@@ -1,3 +1,4 @@
+import { notBlocked, requireAvailable } from "./relationshipService"
 import { and, eq, isNull, or, sql } from "drizzle-orm"
 import { db } from "../db"
 import {
@@ -164,6 +165,7 @@ class UsersService {
       .where(
         and(
           sql`${users.id} <> ${userId}`,
+          notBlocked(userId, sql`${users.id}`),
           isNull(users.deletedAt),
           or(
             and(
@@ -225,6 +227,7 @@ class UsersService {
       .limit(1)
     if (existing?.id === userId) throw new HttpError(400, "That's you")
     if (existing) {
+      await requireAvailable(db, userId, existing.id)
       const { email: theirEmail, phoneNumber, ...person } = existing
       return {
         ...person,

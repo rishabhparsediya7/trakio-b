@@ -13,44 +13,64 @@ payments by `services/balanceService.ts`, and every screen reads from it.
 | Method | Path | What it does |
 | --- | --- | --- |
 | POST | `/api/split/create` | New expense. `splitType`: `equal`, `exact`, `percent`, `shares`, `adjust`. Each participant sends `value` (amount, percent, share count or extra); the server works out the shares. |
-| GET | `/api/split/details/:id` | One expense with everyone's share and `canEdit`. |
-| PUT | `/api/split/:id` | Edit an expense (creator or payer). |
-| DELETE | `/api/split/:id` | Delete an expense (creator or payer). Payments stay, so the balance shifts back. |
+| GET | `/api/split/details/:id` | One expense with each share, `canEdit`, `version` and the viewer’s `historyCount`. |
+| GET | `/api/split/:id/history` | Read-only `expense`, `history` (newest first), `totalVersions`, `removed` and `isDeleted`. |
+| PUT | `/api/split/:id` | The creator or payer can edit. Include the `version` from details in the request body. |
+| DELETE | `/api/split/:id?version=3` | Use the version from details to delete an expense (creator or payer). Payments stay, so the balance shifts back. |
 | GET | `/api/split/entries` | Expenses and payments in one list. `?groupId`, `?friendId`, `?search`, `?page`, `?limit`. Returns `{ entries, hasMore }`; each entry has `addedAt`, and with `friendId` also `theirShare`. |
 | POST | `/api/split/settle` | Record a payment with a friend: `{ friendId, groupId?, amount?, note? }`. No `groupId` covers everything between you; `groupId: null` only what is outside groups; no `amount` settles in full. Returns a `batchId`. |
 | DELETE | `/api/split/settle/:batchId` | Undo a settle-up. |
 | POST | `/api/split/remind` | Remind someone who owes you. Once a day per person. People who haven't joined yet get an email. |
 
+New direct expenses require accepted friendships between the creator and selected people, and between the payer and borrowers. An invitation sent to an unregistered contact permits provisional expenses with that inviter. Registration stops additional direct splitting until acceptance. Prior registered non-friend balances remain settleable. Group splits follow membership.
+
+Missing or stale versions return 409. Reload details before editing again. A save with no changes keeps the existing version. Migration `0013` records existing splits as a baseline. New splits start with creation. History entries show the actor, time and each changed field with before and after values.
+
+For a direct split, losing access leaves a removal entry and the last visible state. Rejoining does not reveal edits from the gap. Group history follows group membership and the existing **Delete group for me** rule. If live details return 404, Activity can still use `metadata.expenseId` to open the history endpoint. It also returns 404 when there is no visible history.
+
 ## Groups
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/group/list` | Your groups with your balance, your debts in each, members and the latest entry. |
-| GET | `/api/group/details/:id` | Members with their net, who owes whom (`debts`), `paymentsNeeded`, `canLeave`, and totals by category and person. |
+| GET | `/api/group/list` | Active groups with balances and latest entry, followed by groups you left (non-null `leftAt`, read-only). |
+| GET | `/api/group/details/:id` | Group info including `leftAt`, members with their net, who owes whom (`debts`), `paymentsNeeded`, `canLeave`, and totals by category and person. |
 | POST | `/api/group/create` | `{ name, members?, type?, description?, image? }` |
 | POST | `/api/group/update` | `{ groupId, name?, description?, image?, type?, simplifyDebts? }` |
 | POST | `/api/group/addMembers` | `{ groupId, members }` |
-| POST | `/api/group/removeMembers` | Leave, or (creator) remove people. Blocked while they owe or are owed. If the creator leaves, the next member takes over; the last one out deletes the group. |
-| POST | `/api/group/deleteGroup` | Creator only, once everyone is settled. |
+| POST | `/api/group/removeMembers` | Leave, or (creator) remove people. Blocked while they owe or are owed. The next member takes over if the creator leaves. The last departure preserves history. |
+| POST | `/api/group/deleteForMe` | `{ groupId }`. Only after leaving. Hides your group and revokes access to its history without deleting shared entries or your spending. |
 | GET | `/api/group/:id/messages` | Chat history. Sending is over the socket (`send-group-message`). |
 | GET | `/api/group/:id/export` | The group as a CSV file. |
+
+Migration `0012_group_departures` records departures separately from the active roster.
+Former members can read earlier entries, totals, chat and CSV until they hide the group.
+Rejoining restores active access and keeps entries and messages from the gap private.
+Use `canEdit` on expenses and `canUndo` on payments to respect settled history.
+There is no group-wide delete route.
 
 ## People
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/friends` | Home balance and the people list: `{ summary, people }`. Each person has `balance`, `parts` (per group, `null` for just you two), `isFriend`, `isPlaceholder`, `relation` (`friend`, `sent`, `received` or `null`) and the last chat message. People you invited by email are listed too. |
-| GET | `/api/friends/requests` | `{ received, sent }`, newest first. Each has `isPlaceholder` (an email invite to someone not on Trakio) and `createdAt`. |
+| GET | `/api/friends` | Home balance and the people list: `{ summary, people, pendingInvitations }`. Each person has `balance`, `parts` (per group, `null` for just you two), `isFriend`, `isPlaceholder`, `relation` (`friend`, `sent`, `received` or `null`) and the last chat message. People you invited by email are listed too. |
+| GET | `/api/friends/:id/relationship` | Relationship status, overall balance, common active groups, and whether block or unfriend is currently allowed. |
+| GET | `/api/friends/blocked` | The people you have blocked. |
+| POST | `/api/friends/unfriend` | `{ friendId }`. Ends an accepted friendship once both overall balances are zero and there are no common active groups. |
+| POST | `/api/friends/block` | `{ friendId }`. Same eligibility rules. Ends any friendship or pending request and prevents new direct interactions. |
+| POST | `/api/friends/unblock` | `{ friendId }`. Removes your block only. A new accepted friend request is required to reconnect. |
+| GET | `/api/friends/requests` | `{ received, sent }`, newest first. Each has `isPlaceholder` (an email invite to someone not on Trakio) and `createdAt`. Incoming requests with provisional expenses include `review` with entries, balance and a review token. |
 | GET | `/api/friends/suggestions` | People you share a group or split with, or who asked you, who aren't friends yet: `relation` and the shared `groups`. |
-| POST | `/api/friends/request` | `{ friendId }` → `{ result }`: `sent`, `friend` (they had asked you, so it's accepted) or `invited` (not on Trakio: the invite email goes out, again on a repeat). Never fails on a repeat. |
-| POST | `/api/friends/invite` | `{ email, name? }`: a request to whoever owns the email, or an invite. Returns `{ person, result }`. When an invited person signs up, everyone who invited them becomes their friend. |
+| POST | `/api/friends/request` | `{ friendId }` → `{ result }`: `sent`, `friend` (they had asked you, so it's accepted) or `invited` (not on Trakio: the invite email goes out, again on a repeat). Repeating a request is safe. Invitations with provisional entries require review before acceptance. |
+| POST | `/api/friends/invite` | `{ email, name? }`: a request to whoever owns the email, or an invite. Returns `{ person, result }`. An invited person reviews and accepts each connection after registering. |
 | POST | `/api/friends/cancel` | `{ friendId }`: take back a request or invite you sent. |
-| POST | `/api/friends/respond` | `{ friendId, action: "accept" \| "reject" }`. A decline sends no notification. |
+| POST | `/api/friends/respond` | `{ friendId, action: "accept" \| "reject", reviewToken? }`. Include the current review token when accepting earlier expenses. A decline keeps the inviter’s records in history and clears their provisional balance. |
 | GET | `/api/users/search?q=` | People you know by name or email; anyone else only by full email or phone. Each result has `relation`. |
 | POST | `/api/users/resolve-contact` | Find someone by email, or add them as invited. |
 | GET | `/api/users/me` | Your profile. |
 | PUT | `/api/users/update-profile` | `{ name?, phoneNumber? }` |
 | POST | `/api/users/upload-profile-pic` | Multipart `image`. |
+
+Block and unfriend return 409 when either person still has an overall balance or they share an active group. A block hides both people from each other’s search and suggestions, and prevents direct messaging and reminders. The ended relationship stays recorded until a new friendship is accepted, so old financial changes cannot reopen a settled balance and new shared expenses or group memberships cannot bypass the decision. Previous history remains readable.
 
 ## Activity and notifications
 
@@ -69,8 +89,8 @@ payments by `services/balanceService.ts`, and every screen reads from it.
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/api/expense/summary` | One month: income, budget, reminders switch, personal spend, your share of splits, what's left, by category (with `limit` and `lastMonth`), latest five. `?month`, `?year`. |
-| GET | `/api/expense` | Spending list: personal expenses and your split shares (`kind`). `?filter`, `?startDate`, `?endDate`, `?categoryId`, `?paymentMethodId`, `?source=personal\|split`, `?sortBy`, `?sortOrder`, `?page`, `?limit`. |
+| GET | `/api/expense/summary` | One month: income, budget, reminders switch, personal spend, your share of splits, what's left, by category (with `limit` and `lastMonth`), latest five for that month and `isCurrentMonth`. `?month`, `?year`. Only limits still on record at the end of the selected month are available. |
+| GET | `/api/expense` | Spending list: personal expenses and your split shares (`kind`). `?filter`, `?startDate`, `?endDate`, `?categoryId`, `?paymentMethodId`, `?source=personal\|split`, `?sortBy`, `?sortOrder`, `?page`, `?limit`. Use `filter=month&month=12&year=2026` to browse a calendar month. `count` and `total` cover all matching rows. |
 | POST | `/api/expense/add` | `{ expenses: [...] }`, one or many. Without a `category` the server picks one. `categoryPicked: true` means the person chose it, so the same note gets it next time (splits too). |
 | PUT | `/api/expense/:id` | Edit a personal expense. |
 | DELETE | `/api/expense/:id` | |

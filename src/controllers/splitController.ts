@@ -1,6 +1,7 @@
 import { body, param, query } from "express-validator"
 import SplitService from "../services/splitService"
-import { canViewSplitExpense, isGroupMember } from "../utils/access"
+import { readGroup, canViewSplitExpense } from "../services/groupHistory"
+import { getHistory } from "../services/expenseHistoryService"
 import { handle, HttpError, paging, validate } from "../utils/http"
 import { SPLIT_TYPES } from "../utils/money"
 
@@ -49,13 +50,18 @@ export const createSplit = [
       .withMessage("Invalid group"),
   ]),
   handle(
-    (req) => SplitService.create(req.userId, req.body.groupId || null, req.body),
+    (req) =>
+      SplitService.create(req.userId, req.body.groupId || null, req.body),
     201
   ),
 ]
 
 export const updateSplit = [
-  ...validate([param("id").isUUID().withMessage("Invalid split"), ...splitFields]),
+  ...validate([
+    param("id").isUUID().withMessage("Invalid split"),
+    body("version").optional().isInt({ min: 1 }).toInt(),
+    ...splitFields,
+  ]),
   handle((req) => SplitService.update(req.params.id, req.userId, req.body)),
 ]
 
@@ -66,13 +72,21 @@ const requireVisible = async (id: string, userId: string) => {
 }
 
 export const getSplit = handle(async (req) => {
-  await requireVisible(req.params.id, req.userId)
   return SplitService.details(req.params.id, req.userId)
 })
 
+export const splitHistory = [
+  ...validate([param("id").isUUID().withMessage("Invalid split")]),
+  handle((req) => getHistory(req.params.id, req.userId)),
+]
+
 export const deleteSplit = handle(async (req) => {
   await requireVisible(req.params.id, req.userId)
-  await SplitService.remove(req.params.id, req.userId)
+  await SplitService.remove(
+    req.params.id,
+    req.userId,
+    Number(req.query.version)
+  )
 })
 
 export const listEntries = [
@@ -83,9 +97,7 @@ export const listEntries = [
   ]),
   handle(async (req) => {
     const { groupId, friendId, search } = req.query as Record<string, string>
-    if (groupId && !(await isGroupMember(groupId, req.userId))) {
-      throw new HttpError(403, "Not allowed")
-    }
+    if (groupId) await readGroup(groupId, req.userId)
     const { limit, offset } = paging(req, 30)
     // One extra row tells the app whether there is another page.
     const entries = await SplitService.listEntries({

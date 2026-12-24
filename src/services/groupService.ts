@@ -1,14 +1,23 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm"
 import { db } from "../db"
-import { groupMembers, groups, users } from "../db/schema"
-import { getIO, onlineUsers } from "../socket"
+import { groupDepartures, groupMembers, groups, users } from "../db/schema"
+import { getIO } from "../socket"
 import { HttpError } from "../utils/http"
 import { toRupees } from "../utils/money"
+import { sendGroupInviteEmail } from "../utils/sendMail"
 import { csvCell } from "../utils/text"
 import ActivityService from "./activityService"
 import { Debt, debtsOf, getGroupLines, netsOf } from "./balanceService"
 import GroupChatService from "./groupChatService"
-import { getName, getPeople } from "./peopleService"
+import { getName, getPeople, getRelations } from "./peopleService"
+import { lockDirectLedger } from "./directInvitations"
+import { requireCompatibleRoster } from "./relationshipService"
+import {
+  lockGroup,
+  openDeparture,
+  readGroup,
+  visibleExpense,
+} from "./groupHistory"
 import SplitService from "./splitService"
 
 interface GroupFields {
@@ -53,9 +62,7 @@ const updateRoom = (
   change: "join" | "leave"
 ) => {
   for (const id of userIds) {
-    const socketId = onlineUsers.get(id)
-    if (!socketId) continue
-    const socket = getIO().in(socketId)
+    const socket = getIO().in(`user:${id}`)
     if (change === "join") socket.socketsJoin(`group:${groupId}`)
     else socket.socketsLeave(`group:${groupId}`)
   }
@@ -64,13 +71,28 @@ const updateRoom = (
 class GroupService {
   /** Every group someone is in, with where they stand and the latest entry. */
   async list(userId: string) {
+    const past = await db
+      .select()
+      .from(groupDepartures)
+      .where(openDeparture(userId))
+      .orderBy(desc(groupDepartures.leftAt))
+    const left = past.map(({ group, leftAt, memberIds }) => ({
+      ...group,
+      leftAt,
+      memberCount: memberIds.length,
+      members: [],
+      balanceSummary: { youAreOwed: 0, youOwe: 0, net: 0 },
+      yourDebts: [],
+      isSettled: true,
+      lastEntry: null,
+    }))
     const mine = await db
       .select({ group: groups })
       .from(groupMembers)
       .innerJoin(groups, eq(groups.id, groupMembers.groupId))
       .where(eq(groupMembers.userId, userId))
     const ids = mine.map((row) => row.group.id)
-    if (ids.length === 0) return []
+    if (ids.length === 0) return left
 
     const [members, lines, latest] = await Promise.all([
       db
@@ -78,7 +100,7 @@ class GroupService {
         .from(groupMembers)
         .where(inArray(groupMembers.groupId, ids)),
       getGroupLines(ids),
-      SplitService.latestByGroup(ids),
+      SplitService.latestByGroup(ids, userId),
     ])
     const debts = new Map(
       mine.map(({ group }) => [
@@ -92,7 +114,7 @@ class GroupService {
       ...[...latest.values()].map((entry) => entry.paidBy),
     ])
 
-    return mine
+    const active = mine
       .map(({ group }) => {
         const yours = yourSide(debts.get(group.id)!, userId)
         const sum = (amounts: number[]) =>
@@ -103,6 +125,7 @@ class GroupService {
           .map((row) => people.get(row.userId)!)
         return {
           ...group,
+          leftAt: null,
           memberCount: groupPeople.length,
           members: groupPeople.map(({ id, name, profilePicture }) => ({
             id,
@@ -129,49 +152,53 @@ class GroupService {
           String(a.lastEntry?.date ?? a.createdAt)
         )
       )
+    return [...active, ...left.filter((g) => !ids.includes(g.id))]
   }
 
   /** Everything the group screen needs except the entries themselves. */
   async details(groupId: string, userId: string) {
-    const [[group], memberIds, lineMap, { rows: paid }, { rows: categories }] =
+    const {
+      group,
+      leftAt,
+      memberIds: formerRoster,
+    } = await readGroup(groupId, userId)
+    const scope = sql`e.group_id = ${groupId} AND ${visibleExpense(userId, sql`e`)}`
+    const [memberIds, lineMap, { rows: paid }, { rows: categories }] =
       await Promise.all([
-        db.select().from(groups).where(eq(groups.id, groupId)),
-        getMemberIds(groupId),
-        getGroupLines([groupId]),
+        formerRoster ?? getMemberIds(groupId),
+        getGroupLines([groupId], db, leftAt ? userId : undefined),
         db.execute(sql`
           SELECT person.id AS "userId",
                  COALESCE(SUM(person.paid), 0)::float8 AS paid,
                  COALESCE(SUM(person.share), 0)::float8 AS share
           FROM (
             SELECT paid_by AS id, total_amount AS paid, 0 AS share
-            FROM "splitExpenses" WHERE group_id = ${groupId}
+            FROM "splitExpenses" e WHERE ${scope}
             UNION ALL
             SELECT p.user_id, 0, p.amount_owed FROM "splitExpenseParticipants" p
             JOIN "splitExpenses" e ON e.id = p.split_expense_id
-            WHERE e.group_id = ${groupId}
+            WHERE ${scope}
           ) person GROUP BY person.id
         `),
         db.execute(sql`
           SELECT c.id AS "categoryId", COALESCE(c.name, 'Others') AS name,
                  SUM(e.total_amount)::float8 AS amount
           FROM "splitExpenses" e LEFT JOIN category c ON c.id = e.category
-          WHERE e.group_id = ${groupId}
+          WHERE ${scope}
           GROUP BY c.id, c.name ORDER BY amount DESC
         `),
       ])
-    if (!group) throw new HttpError(404, "Group not found")
-
     const lines = lineMap.get(groupId)!
     const nets = netsOf(lines)
     const debts = debtsOf(lines, group.simplifyDebts)
-    // Someone who left shows up again if a later edit gives them a balance.
+    // Include anyone with a legacy outstanding balance.
     const everyone = [
       ...memberIds,
       ...[...nets].filter(([, net]) => net !== 0).map(([id]) => id),
     ]
-    const people = await getPeople([
-      ...everyone,
-      ...(paid as any[]).map((row) => row.userId),
+    const [people, relations] = await Promise.all([
+      getPeople([...everyone, ...(paid as any[]).map((row) => row.userId)]),
+      getRelations(userId),
     ])
     const perMember = (paid as any[]).map((row) => ({
       ...row,
@@ -181,9 +208,11 @@ class GroupService {
 
     return {
       ...group,
+      leftAt,
       members: [...new Set(everyone)].map((id) => ({
         ...people.get(id)!,
         isMember: memberIds.includes(id),
+        relation: relations.get(id) ?? null,
         net: toRupees(nets.get(id) ?? 0),
       })),
       debts: debts.map(({ from, to, paise }) => ({
@@ -197,7 +226,7 @@ class GroupService {
         simplified: debtsOf(lines, true).length,
         direct: debtsOf(lines, false).length,
       },
-      canLeave: involving(debts, userId).length === 0,
+      canLeave: !leftAt && involving(debts, userId).length === 0,
       totals: {
         spent: (categories as any[]).reduce((sum, c) => sum + c.amount, 0),
         youPaid: you?.paid ?? 0,
@@ -212,15 +241,23 @@ class GroupService {
     userId: string,
     fields: GroupFields & { name: string; members?: string[] }
   ) {
-    const others = (fields.members ?? []).filter((id) => id !== userId)
+    const others = [
+      ...new Set((fields.members ?? []).filter((id) => id !== userId)),
+    ]
     await this.requireUsers(others)
     const group = await db.transaction(async (tx) => {
+      await lockDirectLedger(tx)
+      await requireCompatibleRoster(tx, [userId, ...others])
       const [created] = await tx
         .insert(groups)
-        .values({ ...toFields(fields), name: fields.name, createdByUser: userId })
+        .values({
+          ...toFields(fields),
+          name: fields.name,
+          createdByUser: userId,
+        })
         .returning()
       await tx.insert(groupMembers).values(
-        [...new Set([userId, ...others])].map((id) => ({
+        [userId, ...others].map((id) => ({
           groupId: created.id,
           userId: id,
         }))
@@ -228,6 +265,8 @@ class GroupService {
       return created
     })
     updateRoom(group.id, [userId, ...others], "join")
+    const actorName = await getName(userId)
+    void this.emailNewMembers(group.name, actorName, others)
     await ActivityService.log({
       userId,
       groupId: group.id,
@@ -236,7 +275,7 @@ class GroupService {
       push: {
         to: others,
         title: group.name,
-        body: `${await getName(userId)} added you to ${group.name}`,
+        body: `${actorName} added you to ${group.name}`,
         type: "group",
         data: { groupId: group.id },
       },
@@ -244,33 +283,57 @@ class GroupService {
     return group
   }
 
-  async update(groupId: string, fields: GroupFields) {
-    const [group] = await db
-      .update(groups)
-      .set({ ...toFields(fields), updatedAt: new Date().toISOString() })
-      .where(eq(groups.id, groupId))
-      .returning()
-    if (!group) throw new HttpError(404, "Group not found")
-    return group
+  async update(groupId: string, fields: GroupFields, actorId: string) {
+    return db.transaction(async (tx) => {
+      await lockGroup(tx, groupId, actorId)
+      const [group] = await tx
+        .update(groups)
+        .set({ ...toFields(fields), updatedAt: new Date().toISOString() })
+        .where(eq(groups.id, groupId))
+        .returning()
+      return group
+    })
   }
 
   async addMembers(groupId: string, members: string[], actorId: string) {
     await this.requireUsers(members)
-    const added = (
-      await db
-        .insert(groupMembers)
-        .values(members.map((userId) => ({ groupId, userId })))
-        .onConflictDoNothing()
-        .returning({ userId: groupMembers.userId })
-    ).map((row) => row.userId)
+    const added = await db.transaction(async (tx) => {
+      await lockDirectLedger(tx)
+      const { memberIds } = await lockGroup(tx, groupId, actorId)
+      await requireCompatibleRoster(tx, [...memberIds, ...members])
+      const ids = (
+        await tx
+          .insert(groupMembers)
+          .values(members.map((userId) => ({ groupId, userId })))
+          .onConflictDoNothing()
+          .returning({ userId: groupMembers.userId })
+      ).map((row) => row.userId)
+      if (ids.length)
+        await tx
+          .update(groupDepartures)
+          .set({ rejoinedAt: sql`clock_timestamp()` })
+          .where(
+            and(
+              eq(groupDepartures.groupId, groupId),
+              inArray(groupDepartures.userId, ids),
+              isNull(groupDepartures.rejoinedAt)
+            )
+          )
+      return ids
+    })
     if (added.length === 0) return
     updateRoom(groupId, added, "join")
 
     const [[group], people] = await Promise.all([
-      db.select({ name: groups.name }).from(groups).where(eq(groups.id, groupId)),
+      db
+        .select({ name: groups.name })
+        .from(groups)
+        .where(eq(groups.id, groupId)),
       getPeople([actorId, ...added]),
     ])
     const names = added.map((id) => people.get(id)!.name).join(", ")
+    const actorName = people.get(actorId)!.name
+    void this.emailNewMembers(group.name, actorName, added)
     await ActivityService.log({
       userId: actorId,
       groupId,
@@ -280,7 +343,7 @@ class GroupService {
       push: {
         to: added,
         title: group.name,
-        body: `${people.get(actorId)!.name} added you to ${group.name}`,
+        body: `${actorName} added you to ${group.name}`,
         type: "group",
         data: { groupId },
       },
@@ -295,24 +358,31 @@ class GroupService {
 
   /** Leaving and being removed. Nobody goes while they still owe or are owed. */
   async removeMembers(groupId: string, members: string[], actorId: string) {
-    const [[group], memberIds, lines] = await Promise.all([
-      db.select().from(groups).where(eq(groups.id, groupId)),
-      getMemberIds(groupId),
-      getGroupLines([groupId]),
-    ])
-    const leaving = memberIds.filter((id) => members.includes(id))
-    if (leaving.length === 0) throw new HttpError(400, "Not in this group")
+    const { leaving, staying } = await db.transaction(async (tx) => {
+      await lockDirectLedger(tx)
+      const { group, memberIds } = await lockGroup(tx, groupId, actorId)
+      if (
+        members.some((id) => id !== actorId) &&
+        group.createdByUser !== actorId
+      )
+        throw new HttpError(403, "Not allowed")
+      const lines = await getGroupLines([groupId], tx)
+      const leaving = memberIds.filter((id) => members.includes(id))
+      if (leaving.length === 0) throw new HttpError(400, "Not in this group")
 
-    const debts = debtsOf(lines.get(groupId)!, group.simplifyDebts)
-    if (leaving.some((id) => involving(debts, id).length > 0)) {
-      throw new HttpError(400, "Settle all balances first")
-    }
-    const staying = memberIds.filter((id) => !leaving.includes(id))
-    const names = [...(await getPeople(leaving)).values()]
-      .map((person) => person.name)
-      .join(", ")
-
-    await db.transaction(async (tx) => {
+      const debts = debtsOf(lines.get(groupId)!, group.simplifyDebts)
+      if (leaving.some((id) => involving(debts, id).length > 0)) {
+        throw new HttpError(400, "Settle all balances first")
+      }
+      const staying = memberIds.filter((id) => !leaving.includes(id))
+      await tx.insert(groupDepartures).values(
+        leaving.map((userId) => ({
+          userId,
+          groupId,
+          memberIds,
+          group,
+        }))
+      )
       await tx
         .delete(groupMembers)
         .where(
@@ -321,19 +391,21 @@ class GroupService {
             inArray(groupMembers.userId, leaving)
           )
         )
-      if (staying.length === 0) {
-        await tx.delete(groups).where(eq(groups.id, groupId))
-      } else if (leaving.includes(group.createdByUser)) {
+      if (staying.length && leaving.includes(group.createdByUser)) {
         // Someone always has to be able to manage the group.
         await tx
           .update(groups)
           .set({ createdByUser: staying[0] })
           .where(eq(groups.id, groupId))
       }
+      return { leaving, staying }
     })
     updateRoom(groupId, leaving, "leave")
     if (staying.length === 0) return
 
+    const names = [...(await getPeople(leaving)).values()]
+      .map((p) => p.name)
+      .join(", ")
     const left = leaving.length === 1 && leaving[0] === actorId
     await ActivityService.log({
       userId: actorId,
@@ -350,16 +422,23 @@ class GroupService {
     )
   }
 
-  async remove(groupId: string) {
-    const lines = (await getGroupLines([groupId])).get(groupId)!
-    if (debtsOf(lines, true).length > 0) {
-      throw new HttpError(400, "Settle all balances before deleting this group.")
-    }
-    await db.delete(groups).where(eq(groups.id, groupId))
+  async deleteForMe(groupId: string, userId: string) {
+    const hidden = await db
+      .update(groupDepartures)
+      .set({ deletedAt: sql`clock_timestamp()` })
+      .where(and(openDeparture(userId), eq(groupDepartures.groupId, groupId)))
+      .returning({ id: groupDepartures.groupId })
+    if (!hidden.length)
+      throw new HttpError(
+        403,
+        "Leave the group before deleting it for yourself"
+      )
   }
 
   /** The whole group as a spreadsheet: one row per entry, one column per person. */
   async exportCsv(groupId: string, userId: string) {
+    const { memberIds } = await readGroup(groupId, userId)
+    const scope = sql`e.group_id = ${groupId} AND ${visibleExpense(userId, sql`e`)}`
     const entries = await SplitService.listEntries({
       userId,
       groupId,
@@ -370,7 +449,7 @@ class GroupService {
       SELECT p.split_expense_id AS id, p.user_id AS "userId", p.amount_owed AS amount
       FROM "splitExpenseParticipants" p
       JOIN "splitExpenses" e ON e.id = p.split_expense_id
-      WHERE e.group_id = ${groupId}
+      WHERE ${scope}
     `)
     const shareOf = new Map(
       (shares as any[]).map((row) => [`${row.id}|${row.userId}`, row.amount])
@@ -378,14 +457,19 @@ class GroupService {
     const people = [
       ...(
         await getPeople([
-          ...(await getMemberIds(groupId)),
+          ...(memberIds ?? (await getMemberIds(groupId))),
           ...(shares as any[]).map((row) => row.userId),
         ])
       ).values(),
     ]
     const header = ["Date", "Type", "Description", "Category", "Paid by"]
     const table = [
-      [...header, "Paid to", "Amount", ...people.map((p) => `${p.name}'s share`)],
+      [
+        ...header,
+        "Paid to",
+        "Amount",
+        ...people.map((p) => `${p.name}'s share`),
+      ],
       ...entries.map((entry) => [
         new Date(entry.date).toISOString().slice(0, 10),
         entry.kind,
@@ -398,6 +482,40 @@ class GroupService {
       ]),
     ]
     return table.map((row) => row.map(csvCell).join(",")).join("\r\n")
+  }
+
+  private async emailNewMembers(
+    groupName: string,
+    inviterName: string,
+    ids: string[]
+  ) {
+    if (!ids.length) return
+
+    try {
+      const recipients = await db
+        .select({ email: users.email })
+        .from(users)
+        .where(
+          and(
+            inArray(users.id, ids),
+            eq(users.isPlaceholder, true),
+            isNull(users.deletedAt)
+          )
+        )
+      const appUrl = process.env.APP_INVITE_URL || "https://trakio.app"
+
+      // Membership has already been saved. A delivery failure shouldn't
+      // affect the group operation or the invitations to other recipients.
+      await Promise.all(
+        recipients.map(({ email }) =>
+          sendGroupInviteEmail({ email, inviterName, groupName, appUrl }).catch(
+            (error) => console.error("Group invitation email failed:", error)
+          )
+        )
+      )
+    } catch (error) {
+      console.error("Could not look up group invitation recipients:", error)
+    }
   }
 
   private async requireUsers(ids: string[]) {

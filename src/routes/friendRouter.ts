@@ -1,6 +1,11 @@
 import express from "express"
 import {
   cancelRequest,
+  getRelationship,
+  getBlocked,
+  unfriend,
+  block,
+  unblock,
   getFriends,
   getRequests,
   getSuggestions,
@@ -23,5 +28,10 @@ friendRouter.post("/request", sendRequest)
 friendRouter.post("/cancel", cancelRequest)
 friendRouter.post("/invite", inviteByEmail)
 friendRouter.post("/respond", respondToRequest)
+friendRouter.get("/blocked", getBlocked)
+friendRouter.get("/:id/relationship", getRelationship)
+friendRouter.post("/unfriend", unfriend)
+friendRouter.post("/block", block)
+friendRouter.post("/unblock", unblock)
 
 export default friendRouter

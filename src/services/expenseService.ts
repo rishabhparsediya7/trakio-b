@@ -19,6 +19,8 @@ export interface ExpenseInput {
 
 export interface ExpenseFilter {
   filter?: string
+  month?: number
+  year?: number
   startDate?: string
   endDate?: string
   categoryId?: string
@@ -43,6 +45,10 @@ const toRow = (input: Partial<ExpenseInput>) => ({
       : Number(input.paymentMethod) || null,
 })
 
+// Use the same half-open interval for summaries, paged lists and PDF exports.
+const withinMonth = (start: ReturnType<typeof monthStart>) =>
+  sql`s."expenseDate" >= ${start.toISOString()} AND s."expenseDate" < ${start.add(1, "month").toISOString()}`
+
 const dateRange = ({ filter, startDate, endDate }: ExpenseFilter) => {
   const today = now()
   switch (filter) {
@@ -50,8 +56,6 @@ const dateRange = ({ filter, startDate, endDate }: ExpenseFilter) => {
       return [today.startOf("day"), today.endOf("day")]
     case "week":
       return [today.startOf("isoWeek"), today.endOf("isoWeek")]
-    case "month":
-      return [today.startOf("month"), today.endOf("month")]
     case "year":
       return [today.startOf("year"), today.endOf("year")]
     case "custom": {
@@ -65,6 +69,13 @@ const dateRange = ({ filter, startDate, endDate }: ExpenseFilter) => {
     default:
       return [at(new Date(0).toISOString()), today.endOf("day")]
   }
+}
+
+const periodFilter = (options: ExpenseFilter) => {
+  if (options.filter === "month")
+    return withinMonth(monthStart(options.month, options.year))
+  const [from, to] = dateRange(options)
+  return sql`s."expenseDate" BETWEEN ${from.toISOString()} AND ${to.toISOString()}`
 }
 
 class ExpenseService {
@@ -124,11 +135,10 @@ class ExpenseService {
   }
 
   async list(userId: string, options: ExpenseFilter) {
-    const [from, to] = dateRange(options)
     const { source, categoryId, paymentMethodId } = options
     const where = sql.join(
       [
-        sql`s."expenseDate" BETWEEN ${from.toISOString()} AND ${to.toISOString()}`,
+        periodFilter(options),
         ...(source === "personal" || source === "split"
           ? [sql`s.kind = ${source}`]
           : []),
@@ -149,17 +159,19 @@ class ExpenseService {
         : options.sortBy === "createdAt"
           ? sql`s."createdAt"`
           : sql`s."expenseDate"`
-    const order = options.sortOrder?.toLowerCase() === "asc" ? sql`ASC` : sql`DESC`
+    const order =
+      options.sortOrder?.toLowerCase() === "asc" ? sql`ASC` : sql`DESC`
 
     const [{ rows }, { rows: totals }] = await Promise.all([
       db.execute(sql`
-        SELECT s.*, c.name AS category, pm.name AS "paymentMethod", g.name AS "groupName"
+        SELECT s.*, c.name AS category, pm.name AS "paymentMethod", COALESCE(past.group_info->>'name', g.name) AS "groupName"
         FROM ${spending(userId)} s
         LEFT JOIN category c ON c.id = s."categoryId"
         LEFT JOIN "paymentMethod" pm ON pm.id = s."paymentMethodId"
         LEFT JOIN groups g ON g.id = s."groupId"
+        LEFT JOIN "groupDepartures" past ON past.group_id = g.id AND past.user_id = ${userId} AND past.rejoined_at IS NULL
         WHERE ${where}
-        ORDER BY ${column} ${order}, s."createdAt" DESC, s.id
+        ORDER BY ${column} ${order}, s."createdAt" DESC, s.id, s.kind
         LIMIT ${options.limit} OFFSET ${options.offset}
       `),
       db.execute(sql`
@@ -178,13 +190,12 @@ class ExpenseService {
   async summary(userId: string, month?: number, year?: number) {
     const start = monthStart(month, year)
     const before = start.subtract(1, "month")
-    const within = (from: typeof start) => sql`s."expenseDate" >= ${from.toISOString()}
-      AND s."expenseDate" < ${from.add(1, "month").toISOString()}`
+    const isCurrentMonth = start.isSame(now(), "month")
 
     const [plan, limits, reminders, { rows: totals }, { rows: recent }] =
       await Promise.all([
         BudgetService.planFor(userId, start.month() + 1, start.year()),
-        BudgetService.limitsOf(userId),
+        BudgetService.limitsOf(userId, start.add(1, "month").toISOString()),
         BudgetService.remindersOn(userId),
         db.execute(sql`
           WITH spent AS (
@@ -192,10 +203,10 @@ class ExpenseService {
                    SUM(s.amount) FILTER (WHERE s.kind = 'personal') AS personal,
                    SUM(s.amount) FILTER (WHERE s.kind = 'split') AS split
             FROM ${spending(userId)} s LEFT JOIN category c ON c.id = s."categoryId"
-            WHERE ${within(start)} GROUP BY 1
+            WHERE ${withinMonth(start)} GROUP BY 1
           ), earlier AS (
-            SELECT s."categoryId" AS id, SUM(s.amount) AS total
-            FROM ${spending(userId)} s WHERE ${within(before)} GROUP BY 1
+            SELECT COALESCE(s."categoryId", 0) AS id, SUM(s.amount) AS total
+            FROM ${spending(userId)} s WHERE ${withinMonth(before)} GROUP BY 1
           ), every AS (
             SELECT id, name FROM category UNION ALL SELECT 0, 'Uncategorised'
           )
@@ -210,12 +221,14 @@ class ExpenseService {
           WHERE every.id > 0 OR spent.total > 0
         `),
         db.execute(sql`
-          SELECT s.*, c.name AS category, pm.name AS "paymentMethod", g.name AS "groupName"
+          SELECT s.*, c.name AS category, pm.name AS "paymentMethod", COALESCE(past.group_info->>'name', g.name) AS "groupName"
           FROM ${spending(userId)} s
           LEFT JOIN category c ON c.id = s."categoryId"
           LEFT JOIN "paymentMethod" pm ON pm.id = s."paymentMethodId"
           LEFT JOIN groups g ON g.id = s."groupId"
-          ORDER BY s."expenseDate" DESC, s."createdAt" DESC LIMIT 5
+          LEFT JOIN "groupDepartures" past ON past.group_id = g.id AND past.user_id = ${userId} AND past.rejoined_at IS NULL
+          WHERE ${withinMonth(start)}
+          ORDER BY s."expenseDate" DESC, s."createdAt" DESC, s.id, s.kind LIMIT 5
         `),
       ])
     const place = (row: any) =>
@@ -231,6 +244,7 @@ class ExpenseService {
     const spent = (personal + splitShare) / 100
     const round = (value: number) => Math.round(value * 100) / 100
     return {
+      isCurrentMonth,
       month: start.month() + 1,
       year: start.year(),
       income,

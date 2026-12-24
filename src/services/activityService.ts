@@ -2,6 +2,8 @@ import { and, desc, eq, gt, ne, or, sql } from "drizzle-orm"
 import { db } from "../db"
 import { activityLogs, groupMembers, users } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
+import { duringMembership } from "./groupHistory"
+import { visibleDirectEntry } from "./directInvitations"
 import { getPeople } from "./peopleService"
 
 interface Activity {
@@ -24,12 +26,34 @@ interface Activity {
 
 const visibleTo = (userId: string) =>
   or(
-    eq(activityLogs.userId, userId),
-    eq(activityLogs.targetUserId, userId),
-    sql`${activityLogs.audience} @> ARRAY[${userId}]::uuid[]`,
-    sql`${activityLogs.groupId} IN (
+    and(
+      sql`${activityLogs.groupId} IS NULL`,
+      visibleDirectEntry(
+        userId,
+        "expense",
+        sql`COALESCE(${activityLogs.metadata}::jsonb->>'expenseId',${activityLogs.splitExpenseId}::text)`
+      ),
+      visibleDirectEntry(
+        userId,
+        "payment",
+        sql`${activityLogs.metadata}::jsonb->>'batchId'`
+      ),
+      or(
+        eq(activityLogs.userId, userId),
+        eq(activityLogs.targetUserId, userId),
+        sql`${activityLogs.audience} @> ARRAY[${userId}]::uuid[]`
+      )
+    ),
+    and(
+      duringMembership(
+        userId,
+        sql`${activityLogs.groupId}`,
+        sql`${activityLogs.createdAt}`
+      ),
+      sql`${activityLogs.groupId} IN (
       SELECT ${groupMembers.groupId} FROM ${groupMembers} WHERE ${groupMembers.userId} = ${userId}
     )`
+    )
   )
 
 class ActivityService {
@@ -58,7 +82,11 @@ class ActivityService {
   /** Everything a person can see, newest first, optionally for one group. */
   async getFeed(
     userId: string,
-    { groupId, limit, offset }: { groupId?: string; limit: number; offset: number }
+    {
+      groupId,
+      limit,
+      offset,
+    }: { groupId?: string; limit: number; offset: number }
   ) {
     const [seen] = await db
       .select({ at: users.activitySeenAt })
@@ -91,12 +119,37 @@ class ActivityService {
       .limit(limit)
       .offset(offset)
     const people = await getPeople(rows.map((row) => row.userId))
-    return rows.map((row) => ({
-      ...row,
-      metadata: row.metadata ? JSON.parse(row.metadata) : null,
-      actorName: people.get(row.userId)?.name ?? "Someone",
-      actorPhoto: people.get(row.userId)?.profilePicture ?? null,
-    }))
+    return rows.map((row) => {
+      const metadata = row.metadata ? JSON.parse(row.metadata) : null
+      // Keep earlier links stable if the expense is later deleted. In
+      // particular, a removed viewer must not see their feed change.
+      if (metadata?.expenseId && row.action !== "expense_deleted")
+        row.splitExpenseId = metadata.expenseId
+      const removed = metadata?.removed?.includes(userId)
+      // The outgoing participant sees only the prior title and their removal.
+      if (removed)
+        return {
+          ...row,
+          action: "expense_removed",
+          description: "Removed from " + metadata.previousDescription,
+          metadata: {
+            expenseId: metadata.expenseId,
+            description: metadata.previousDescription,
+          },
+          actorName: people.get(row.userId)?.name ?? "Someone",
+          actorPhoto: people.get(row.userId)?.profilePicture ?? null,
+        }
+      if (metadata?.removed) {
+        delete metadata.removed
+        delete metadata.previousDescription
+      }
+      return {
+        ...row,
+        metadata,
+        actorName: people.get(row.userId)?.name ?? "Someone",
+        actorPhoto: people.get(row.userId)?.profilePicture ?? null,
+      }
+    })
   }
 
   async getUnreadCount(userId: string) {

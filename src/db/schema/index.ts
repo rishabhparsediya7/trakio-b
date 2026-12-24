@@ -10,6 +10,7 @@ import {
   foreignKey,
   numeric,
   integer,
+  jsonb,
   primaryKey,
   check,
   smallint,
@@ -265,6 +266,87 @@ export const friends = pgTable(
   ]
 )
 
+// Pairs whose settled relationship was ended. Keep the marker until they
+// establish a new accepted friendship, including after an unblock.
+export const friendshipEnds = pgTable(
+  "friendshipEnds",
+  {
+    firstId: uuid("first_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    secondId: uuid("second_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    endedAt: timestamp("ended_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.firstId, table.secondId] }),
+    check(
+      "friendshipEnds_order_check",
+      sql`${table.firstId} < ${table.secondId}`
+    ),
+    index("friendshipEnds_second_idx").on(table.secondId),
+  ]
+)
+
+// Blocking is directional. Each person can remove only their own block.
+export const userBlocks = pgTable(
+  "userBlocks",
+  {
+    blockerId: uuid("blocker_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    blockedId: uuid("blocked_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.blockerId, table.blockedId] }),
+    check(
+      "userBlocks_distinct_check",
+      sql`${table.blockerId} <> ${table.blockedId}`
+    ),
+    index("userBlocks_blocked_idx").on(table.blockedId),
+  ]
+)
+
+// Records written on behalf of an unregistered contact. Keep the decision
+// independent of the friendship so declining or cancelling cannot expose debt.
+export const provisionalEntries = pgTable(
+  "provisionalEntries",
+  {
+    kind: text().$type<"expense" | "payment">().notNull(),
+    entryId: uuid("entry_id").notNull(),
+    inviteeId: uuid("invitee_id").notNull(),
+    inviterId: uuid("inviter_id").notNull(),
+    status: text()
+      .$type<"pending" | "accepted" | "declined">()
+      .default("pending")
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.kind, table.entryId, table.inviteeId] }),
+    index("provisionalEntries_invitation_idx").on(
+      table.inviteeId,
+      table.inviterId,
+      table.status
+    ),
+    check(
+      "provisionalEntries_kind_check",
+      sql`${table.kind} IN ('expense','payment')`
+    ),
+    check(
+      "provisionalEntries_status_check",
+      sql`${table.status} IN ('pending','accepted','declined')`
+    ),
+  ]
+)
+
 // ======================================
 // Group Tables
 // ======================================
@@ -318,6 +400,34 @@ export const groupMembers = pgTable(
     }).onDelete("cascade"),
     unique("groupMembers_groupId_userId_key").on(table.groupId, table.userId),
     index("groupMembers_user_idx").on(table.userId),
+  ]
+)
+
+// groupMembers is strictly the active roster. Keep each absence, even after
+// rejoining, so private activity during that interval stays private.
+export const groupDepartures = pgTable(
+  "groupDepartures",
+  {
+    groupId: uuid("group_id")
+      .notNull()
+      .references(() => groups.id),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    leftAt: timestamp("left_at", { withTimezone: true, mode: "string" })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    rejoinedAt: timestamp("rejoined_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    group: jsonb("group_info").$type<typeof groups.$inferSelect>().notNull(),
+    memberIds: uuid("member_ids").array().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.groupId, table.leftAt] }),
+    index("groupDepartures_group_idx").on(table.groupId),
   ]
 )
 
@@ -410,6 +520,45 @@ export const splitExpenses = pgTable(
     }).onDelete("cascade"),
     index("splitExpenses_group_idx").on(table.groupId, table.expenseDate),
     index("splitExpenses_paid_by_idx").on(table.paidBy),
+  ]
+)
+
+export interface ExpenseSnapshot {
+  description: string
+  totalAmount: number
+  paidBy: string
+  createdBy: string
+  createdAt: string
+  categoryId: number | null
+  expenseDate: string
+  splitType: string
+  participants: { userId: string; amountOwed: number; value: number | null }[]
+}
+
+// No FK to the live split: deletion is itself a retained version. Store user
+// IDs only, so account deletion still anonymises the names shown in history.
+export const expenseHistory = pgTable(
+  "expenseHistory",
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    expenseId: uuid("expense_id").notNull(),
+    groupId: uuid("group_id"),
+    performedBy: uuid("performed_by"),
+    action: text({
+      enum: ["baseline", "created", "updated", "deleted"],
+    }).notNull(),
+    version: integer().notNull(),
+    snapshot: jsonb().$type<ExpenseSnapshot>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+  },
+  (table) => [
+    unique("expenseHistory_version_key").on(table.expenseId, table.version),
+    check(
+      "expenseHistory_action_check",
+      sql`${table.action} IN ('baseline','created','updated','deleted')`
+    ),
   ]
 )
 
@@ -677,7 +826,10 @@ export const activityLogs = pgTable(
     description: text().notNull(), // human-readable description
     metadata: text(), // JSON string with additional details
     // Everyone a non-group entry concerns. Group entries are for all members.
-    audience: uuid().array().default(sql`'{}'::uuid[]`).notNull(),
+    audience: uuid()
+      .array()
+      .default(sql`'{}'::uuid[]`)
+      .notNull(),
     // Legacy: one flag can't be shared by several readers. See activitySeenAt.
     isRead: boolean().default(false).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })

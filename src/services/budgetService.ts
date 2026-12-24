@@ -77,11 +77,17 @@ class BudgetService {
   }
 
   /** Each category's monthly limit, by category id. */
-  async limitsOf(userId: string) {
+  async limitsOf(userId: string, before?: string) {
     const rows = await db
       .select()
       .from(categoryLimits)
-      .where(eq(categoryLimits.userId, userId))
+      .where(
+        and(
+          eq(categoryLimits.userId, userId),
+          // Only the latest limit is stored. Don't apply it to earlier months.
+          before ? sql`${categoryLimits.updatedAt} < ${before}` : undefined
+        )
+      )
     return new Map(rows.map((row) => [row.categoryId, Number(row.amount)]))
   }
 

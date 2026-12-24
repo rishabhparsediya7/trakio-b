@@ -3,6 +3,8 @@ import crypto from "crypto"
 import { db } from "../db"
 import {
   groups,
+  ExpenseSnapshot,
+  groupDepartures,
   notifications,
   settlements,
   splitExpenseParticipants,
@@ -10,7 +12,13 @@ import {
   users,
 } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
-import { areGroupMembers } from "../utils/access"
+import {
+  canViewSplitExpense,
+  duringMembership,
+  lockGroup,
+  previouslySettled,
+  visibleExpense,
+} from "./groupHistory"
 import { HttpError } from "../utils/http"
 import {
   computeShares,
@@ -21,6 +29,9 @@ import {
 } from "../utils/money"
 import { sendReminderEmail, sendSplitInviteEmail } from "../utils/sendMail"
 import { containing } from "../utils/text"
+import * as History from "./expenseHistoryService"
+import * as Direct from "./directInvitations"
+import * as Relationships from "./relationshipService"
 import ActivityService from "./activityService"
 import { Executor, getPositions, Part, sumParts } from "./balanceService"
 import BudgetService from "./budgetService"
@@ -29,6 +40,7 @@ import GroupChatService from "./groupChatService"
 import { getName, getPeople } from "./peopleService"
 
 interface SplitInput {
+  version?: number
   description: string
   totalAmount: number
   category?: number | null
@@ -64,6 +76,7 @@ export interface Entry {
   paidByName: string
   paidTo: string | null
   paidToName: string | null
+  canUndo: boolean
   batchId: string | null
   yourShare: number
   /** With a friend filter: their share of an expense. */
@@ -74,13 +87,35 @@ export interface Entry {
 
 const APP_URL = () => process.env.APP_INVITE_URL || "https://trakio.app"
 
-const loadExpense = async (id: string) => {
-  const [expense] = await db
-    .select()
+const involved = (snapshot: ExpenseSnapshot) => [
+  snapshot.createdBy,
+  snapshot.paidBy,
+  ...snapshot.participants.map((p) => p.userId),
+]
+
+const lockedExpense = (alias: SQL) =>
+  previouslySettled(
+    sql`${alias}.group_id`,
+    sql`${alias}.created_at`,
+    sql`SELECT ${alias}.paid_by UNION SELECT ${alias}.created_by UNION SELECT member.user_id FROM "splitExpenseParticipants" member WHERE member.split_expense_id = ${alias}.id`
+  )
+const lockedPayment = (alias: SQL) =>
+  previouslySettled(
+    sql`${alias}.group_id`,
+    sql`${alias}.settled_at`,
+    sql`${alias}.payer_id, ${alias}.payee_id`
+  )
+const loadExpense = async (id: string, ex: Executor = db) => {
+  const [expense] = await ex
+    .select({
+      row: splitExpenses,
+      version: sql<number>`COALESCE((SELECT max(version) FROM "expenseHistory" WHERE expense_id=${id}),0)`,
+      locked: sql<boolean>`${lockedExpense(sql`${splitExpenses}`)}`,
+    })
     .from(splitExpenses)
     .where(eq(splitExpenses.id, id))
   if (!expense) throw new HttpError(404, "Split not found")
-  const participants = await db
+  const participants = await ex
     .select({
       userId: splitExpenseParticipants.userId,
       amountOwed: splitExpenseParticipants.amountOwed,
@@ -88,84 +123,244 @@ const loadExpense = async (id: string) => {
     })
     .from(splitExpenseParticipants)
     .where(eq(splitExpenseParticipants.splitExpenseId, id))
-  return { ...expense, participants }
+  return {
+    ...expense.row,
+    version: expense.version,
+    locked: expense.locked,
+    participants,
+  }
 }
 
 const canChange = (
-  expense: { createdBy: string; paidBy: string },
+  expense: { createdBy: string; paidBy: string; locked: boolean },
   userId: string
-) => expense.createdBy === userId || expense.paidBy === userId
+) =>
+  !expense.locked && (expense.createdBy === userId || expense.paidBy === userId)
+
+// Lock first, then read the latest version in a new statement. A waiting
+// transaction must see the revision that just committed.
+async function editable(tx: Executor, id: string, userId: string) {
+  const [row] = await tx
+    .select({ groupId: splitExpenses.groupId })
+    .from(splitExpenses)
+    .where(eq(splitExpenses.id, id))
+  if (!row) throw new HttpError(404, "Split not found")
+  const roster = row.groupId ? await lockGroup(tx, row.groupId, userId) : null
+  if (!row.groupId) {
+    await Direct.lockDirectLedger(tx)
+    if (!(await Direct.canSeeEntry(tx, userId, "expense", id)))
+      throw new HttpError(404, "Split not found")
+  }
+  await tx
+    .select({ id: splitExpenses.id })
+    .from(splitExpenses)
+    .where(eq(splitExpenses.id, id))
+    .for("update")
+  const bill = await loadExpense(id, tx)
+  if (!canChange(bill, userId))
+    throw new HttpError(403, "This split is read-only")
+  const prior = History.snapshot(bill, bill.participants)
+  if (!bill.version) {
+    // Imports and demo fixtures may have bypassed the normal creation path.
+    await History.record(tx, {
+      expenseId: id,
+      groupId: bill.groupId,
+      version: 1,
+      snapshot: prior,
+      performedBy: null,
+      action: "baseline",
+    })
+  }
+  return { bill, prior, version: bill.version || 1, roster }
+}
+
+function requireVersion(actual: number, expected?: number) {
+  if (expected !== actual)
+    throw new HttpError(
+      409,
+      "This split may have changed. Reopen it to see the latest version."
+    )
+}
 
 class SplitService {
   // ---- Expenses ----------------------------------------------------------
 
   async create(userId: string, groupId: string | null, input: SplitInput) {
-    const shares = await this.check(userId, groupId, input)
+    const shares = this.check(userId, groupId, input)
     const category =
       input.category ||
       (await CategoryService.resolve(userId, input.description))
-    const expense = await db.transaction(async (tx) => {
+    const event = await db.transaction(async (tx) => {
+      if (groupId) {
+        const { memberIds } = await lockGroup(tx, groupId, userId)
+        await this.checkRoster(tx, groupId, memberIds, input)
+      }
+      if (!groupId) await Direct.lockDirectLedger(tx)
       const [created] = await tx
         .insert(splitExpenses)
-        .values({ ...this.columns(input), category, createdBy: userId, groupId })
+        .values({
+          ...this.columns(input),
+          category,
+          createdBy: userId,
+          groupId,
+          createdAt: sql`clock_timestamp()`,
+          updatedAt: sql`clock_timestamp()`,
+        })
         .returning()
-      await this.saveShares(tx, created.id, input, shares)
-      return created
+      const people = this.shareRows(created.id, input, shares)
+      await tx.insert(splitExpenseParticipants).values(people)
+      const saved: History.Event = {
+        expenseId: created.id,
+        groupId,
+        version: 1,
+        performedBy: userId,
+        action: "created",
+        snapshot: History.snapshot(created, people),
+      }
+      if (!groupId) {
+        await Relationships.requireNoNewClosedPair(tx, involved(saved.snapshot))
+        const contacts = await Direct.validateDirect(tx, userId, saved.snapshot)
+        await Direct.recordProvisional(
+          tx,
+          "expense",
+          created.id,
+          userId,
+          contacts
+        )
+      }
+      if (!groupId)
+        await Relationships.requireClosedBalances(tx, involved(saved.snapshot))
+      await History.record(tx, saved)
+      return { saved, created }
     })
 
     await this.learn(userId, input)
     const ids = input.participants.map((p) => p.userId)
-    await this.announce("created", userId, expense, ids)
-    this.checkBudgets("added", userId, expense, input, shares)
-    this.inviteNewPeople(userId, input.description, ids).catch((error) =>
-      console.error("Invite emails failed:", error)
-    )
-    return this.details(expense.id, userId)
+    await this.announce(event.saved)
+    this.checkBudgets("added", userId, event.created, input, shares)
+    if (groupId)
+      this.inviteNewPeople(userId, input.description, ids).catch((error) =>
+        console.error("Invite emails failed:", error)
+      )
+    return this.details(event.created.id, userId)
   }
 
   async update(id: string, userId: string, input: SplitInput) {
-    const before = await loadExpense(id)
-    if (!canChange(before, userId)) throw new HttpError(403, "Not allowed")
-    const shares = await this.check(userId, before.groupId, input)
-
-    const expense = await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
+      const { bill, prior, version, roster } = await editable(tx, id, userId)
+      if (bill.groupId && roster)
+        await this.checkRoster(
+          tx,
+          bill.groupId,
+          roster.memberIds,
+          input,
+          bill.createdAt
+        )
+      requireVersion(version, input.version)
+      const shares = this.check(userId, bill.groupId, input)
+      const columns = this.columns(input)
+      if (!input.expenseDate) columns.expenseDate = bill.expenseDate
+      if (input.category === undefined) columns.category = bill.category
+      const people = this.shareRows(id, input, shares)
+      const next = History.snapshot({ ...bill, ...columns }, people)
+      if (!History.changes(prior, next).length) return null
+      if (!bill.groupId) {
+        await Relationships.requireNoNewClosedPair(
+          tx,
+          involved(next),
+          involved(prior)
+        )
+        const contacts = await Direct.validateDirect(
+          tx,
+          userId,
+          next,
+          prior,
+          id
+        )
+        await Direct.recordProvisional(tx, "expense", id, userId, contacts)
+      }
       const [updated] = await tx
         .update(splitExpenses)
-        .set({ ...this.columns(input), updatedAt: new Date().toISOString() })
+        .set({ ...columns, updatedAt: sql`clock_timestamp()` })
         .where(eq(splitExpenses.id, id))
         .returning()
       await tx
         .delete(splitExpenseParticipants)
         .where(eq(splitExpenseParticipants.splitExpenseId, id))
-      await this.saveShares(tx, id, input, shares)
-      return updated
+      await tx.insert(splitExpenseParticipants).values(people)
+      const saved: History.Event = {
+        expenseId: id,
+        groupId: bill.groupId,
+        performedBy: userId,
+        action: "updated",
+        version: version + 1,
+        snapshot: History.snapshot(updated, people),
+      }
+      if (!bill.groupId)
+        await Relationships.requireClosedBalances(tx, [
+          ...involved(prior),
+          ...involved(next),
+        ])
+      await History.record(tx, saved, prior)
+      return { saved, prior, updated, shares }
     })
-
-    await this.learn(userId, input)
-    await this.announce("updated", userId, expense, [
-      ...before.participants.map((p) => p.userId),
-      before.paidBy,
-      ...input.participants.map((p) => p.userId),
-    ])
-    this.checkBudgets("edited", userId, expense, input, shares)
+    if (result) {
+      await this.learn(userId, input)
+      await this.announce(result.saved, result.prior)
+      this.checkBudgets("edited", userId, result.updated, input, result.shares)
+    }
     return this.details(id, userId)
   }
 
-  /** Payments stay: they are real money, so the balance simply shifts back. */
-  async remove(id: string, userId: string) {
-    const expense = await loadExpense(id)
-    if (!canChange(expense, userId)) throw new HttpError(403, "Not allowed")
-    await db.delete(splitExpenses).where(eq(splitExpenses.id, id))
-    await this.announce(
-      "deleted",
-      userId,
-      expense,
-      expense.participants.map((p) => p.userId)
-    )
+  /** A deletion keeps the final snapshot and all independent payments. */
+  async remove(id: string, userId: string, expected?: number) {
+    const event = await db.transaction(async (tx) => {
+      const { bill, prior, version } = await editable(tx, id, userId)
+      requireVersion(version, expected)
+      const saved: History.Event = {
+        expenseId: id,
+        groupId: bill.groupId,
+        performedBy: userId,
+        action: "deleted",
+        // A group note is broadcast to everyone. Omit the details if they
+        // would repeat a version that a returning member cannot see.
+        hideDetails:
+          !!bill.groupId &&
+          (await History.hasVisibilityGap(
+            tx,
+            bill.groupId,
+            bill.createdAt,
+            bill.updatedAt
+          )),
+        version: version + 1,
+        snapshot: prior,
+      }
+      await History.record(tx, saved, prior)
+      await tx.delete(splitExpenses).where(eq(splitExpenses.id, id))
+      if (!bill.groupId)
+        await Relationships.requireClosedBalances(tx, involved(prior))
+      return saved
+    })
+    await this.announce(event, event.snapshot)
   }
 
   async details(id: string, userId: string) {
-    const { participants, ...expense } = await loadExpense(id)
+    const { participants, historyCount, ...expense } = await db.transaction(
+      async (tx) => {
+        if (!(await canViewSplitExpense(id, userId, tx)))
+          throw new HttpError(404, "Split not found")
+        const bill = await loadExpense(id, tx)
+        const { rows: provisionalContacts } = await tx.execute(
+          sql`SELECT invitee_id AS "userId",status FROM "provisionalEntries" WHERE kind='expense' AND entry_id=${id} AND status<>'accepted'`
+        )
+        return {
+          ...bill,
+          provisionalContacts,
+          historyCount: await History.historyCount(tx, id, userId),
+        }
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" }
+    )
     const [people, [group], { rows }] = await Promise.all([
       getPeople([
         ...participants.map((p) => p.userId),
@@ -173,7 +368,10 @@ class SplitService {
         expense.createdBy,
       ]),
       db
-        .select({ name: groups.name })
+        .select({
+          name: sql<string>`COALESCE((SELECT group_info->>'name' FROM ${groupDepartures}
+          WHERE group_id = ${groups.id} AND user_id = ${userId} AND rejoined_at IS NULL), ${groups.name})`,
+        })
         .from(groups)
         .where(eq(groups.id, expense.groupId ?? sql`NULL`)),
       db.execute(sql`SELECT name FROM category WHERE id = ${expense.category}`),
@@ -196,6 +394,9 @@ class SplitService {
       createdAt: expense.createdAt,
       updatedAt: expense.updatedAt,
       canEdit: canChange(expense, userId),
+      version: canChange(expense, userId) ? expense.version || 1 : historyCount,
+      provisionalContacts: expense.provisionalContacts,
+      historyCount,
       participants: participants.map((p) => ({
         userId: p.userId,
         name: nameOf(p.userId),
@@ -221,11 +422,19 @@ class SplitService {
     const inPayment = (id: string) =>
       sql`(s.payer_id = ${id} OR s.payee_id = ${id})`
 
-    const expenseScope: SQL[] = []
-    const paymentScope: SQL[] = []
+    const expenseScope: SQL[] = [
+      Direct.visibleDirectEntry(userId, "expense", sql`x.id`),
+    ]
+    const paymentScope: SQL[] = [
+      sql`(s.group_id IS NOT NULL OR ${Direct.visibleDirectEntry(userId, "payment", sql`s.batch_id`)})`,
+    ]
     if (groupId) {
-      expenseScope.push(sql`x.group_id = ${groupId}`)
-      paymentScope.push(sql`s.group_id = ${groupId}`)
+      expenseScope.push(
+        sql`x.group_id = ${groupId} AND ${visibleExpense(userId, sql`x`)}`
+      )
+      paymentScope.push(
+        sql`s.group_id = ${groupId} AND ${duringMembership(userId, sql`s.group_id`, sql`s.settled_at`)}`
+      )
     } else {
       expenseScope.push(inExpense(userId))
       paymentScope.push(inPayment(userId))
@@ -237,7 +446,7 @@ class SplitService {
     const like = search?.trim() ? containing(search) : null
 
     const { rows } = await db.execute(sql`
-      SELECT entry.*, g.name AS "groupName", c.name AS category,
+      SELECT entry.*, COALESCE(past.group_info->>'name', g.name) AS "groupName", c.name AS category,
              TRIM(payer."firstName" || ' ' || payer."lastName") AS "paidByName",
              TRIM(payee."firstName" || ' ' || payee."lastName") AS "paidToName"
       FROM (
@@ -245,7 +454,7 @@ class SplitService {
                x.total_amount::float8 AS amount, x.category AS "categoryId",
                x.expense_date AS date, x.created_at AS "createdAt",
                x.split_type AS "splitType", x.paid_by AS "paidBy",
-               NULL::uuid AS "paidTo", NULL::uuid AS "batchId",
+               NULL::uuid AS "paidTo", NULL::uuid AS "batchId", false AS "canUndo",
                COALESCE((SELECT SUM(p.amount_owed) FROM "splitExpenseParticipants" p
                  WHERE p.split_expense_id = x.id AND p.user_id = ${userId}), 0)::float8 AS "yourShare",
                ${
@@ -257,12 +466,13 @@ class SplitService {
         FROM "splitExpenses" x WHERE ${sql.join(expenseScope, sql` AND `)}
         UNION ALL
         SELECT 'payment', s.id, s.group_id, s.note, s.amount::float8, NULL,
-               s.settled_at, s.settled_at, NULL, s.payer_id, s.payee_id, s.batch_id, 0, NULL
+               s.settled_at, s.settled_at, NULL, s.payer_id, s.payee_id, s.batch_id, NOT EXISTS (SELECT 1 FROM settlements other WHERE other.batch_id = s.batch_id AND ${lockedPayment(sql`other`)}), 0, NULL
         FROM settlements s WHERE ${sql.join(paymentScope, sql` AND `)}
       ) entry
       JOIN users payer ON payer.id = entry."paidBy"
       LEFT JOIN users payee ON payee.id = entry."paidTo"
       LEFT JOIN groups g ON g.id = entry."groupId"
+      LEFT JOIN "groupDepartures" past ON past.group_id = g.id AND past.user_id = ${userId} AND past.rejoined_at IS NULL
       LEFT JOIN category c ON c.id = entry."categoryId"
       WHERE ${
         like
@@ -290,16 +500,16 @@ class SplitService {
   }
 
   /** The newest entry of each group, for the groups list. */
-  async latestByGroup(groupIds: string[]) {
+  async latestByGroup(groupIds: string[], userId: string) {
     const { rows } = await db.execute(sql`
       SELECT DISTINCT ON (entry."groupId") entry.* FROM (
         SELECT 'expense' AS kind, group_id AS "groupId", description,
                total_amount::float8 AS amount, paid_by AS "paidBy",
                expense_date AS date, created_at AS at
-        FROM "splitExpenses" WHERE ${inArray(sql`group_id`, groupIds)}
+        FROM "splitExpenses" x WHERE ${inArray(sql`group_id`, groupIds)} AND ${visibleExpense(userId, sql`x`)}
         UNION ALL
         SELECT 'payment', group_id, note, amount::float8, payer_id, settled_at, settled_at
-        FROM settlements WHERE ${inArray(sql`group_id`, groupIds)}
+        FROM settlements s WHERE ${inArray(sql`group_id`, groupIds)} AND ${duringMembership(userId, sql`s.group_id`, sql`s.settled_at`)}
       ) entry ORDER BY entry."groupId", entry.date DESC, entry.at DESC
     `)
     return new Map(
@@ -329,22 +539,29 @@ class SplitService {
   ) {
     const batchId = crypto.randomUUID()
     const payments = await db.transaction(async (tx) => {
+      await Direct.lockDirectLedger(tx)
       // Two taps, or both people tapping at once, must not pay twice.
       const pair = [userId, friendId].sort().join("|")
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${pair}, 0))`
       )
-      const parts = ((await getPositions(userId, tx)).get(friendId) ?? []).filter(
-        (part) => groupId === undefined || part.groupId === groupId
-      )
+      // Lock shared groups in a consistent order before computing payments.
+      await tx.execute(sql`SELECT g.id FROM groups g
+        JOIN "groupMembers" a ON a."groupId"=g.id AND a."userId"=${userId}
+        JOIN "groupMembers" b ON b."groupId"=g.id AND b."userId"=${friendId}
+        ORDER BY g.id FOR UPDATE OF g`)
+      const parts = (
+        (await getPositions(userId, tx)).get(friendId) ?? []
+      ).filter((part) => groupId === undefined || part.groupId === groupId)
       if (parts.length === 0) throw new HttpError(400, "Nothing to settle")
 
       const paying = this.allocate(parts, amount)
-      return tx
+      const saved = await tx
         .insert(settlements)
         .values(
           paying.map(({ groupId, paise }) => ({
             batchId,
+            settledAt: sql`clock_timestamp()`,
             groupId,
             createdBy: userId,
             payerId: paise > 0 ? friendId : userId,
@@ -354,6 +571,9 @@ class SplitService {
           }))
         )
         .returning()
+      if (saved.some((p) => !p.groupId))
+        await Direct.recordPayment(tx, batchId, userId, friendId)
+      return saved
     })
 
     await this.announcePayments("created", userId, payments)
@@ -372,10 +592,22 @@ class SplitService {
   /** Takes back a settle-up. Either of the two people can. */
   async undoSettle(batchId: string, userId: string) {
     const removed = await db.transaction(async (tx) => {
+      await Direct.lockDirectLedger(tx)
+      const directVisible = await Direct.canSeeEntry(
+        tx,
+        userId,
+        "payment",
+        batchId
+      )
       const payments = await tx
         .select()
         .from(settlements)
-        .where(eq(settlements.batchId, batchId))
+        .where(
+          and(
+            eq(settlements.batchId, batchId),
+            directVisible ? undefined : sql`${settlements.groupId} IS NOT NULL`
+          )
+        )
         .for("update")
       if (
         payments.length === 0 ||
@@ -383,7 +615,38 @@ class SplitService {
       ) {
         throw new HttpError(404, "Payment not found")
       }
-      await tx.delete(settlements).where(eq(settlements.batchId, batchId))
+      const groupIds = [
+        ...new Set(payments.flatMap((p) => (p.groupId ? [p.groupId] : []))),
+      ].sort()
+      for (const id of groupIds) await lockGroup(tx, id, userId)
+      const [locked] = await tx
+        .select({ id: settlements.id })
+        .from(settlements)
+        .where(
+          and(
+            inArray(
+              settlements.id,
+              payments.map((p) => p.id)
+            ),
+            lockedPayment(sql`${settlements}`)
+          )
+        )
+        .limit(1)
+      if (locked)
+        throw new HttpError(
+          403,
+          "This payment is part of a former member’s history"
+        )
+      await tx.delete(settlements).where(
+        inArray(
+          settlements.id,
+          payments.map((p) => p.id)
+        )
+      )
+      await Relationships.requireClosedBalances(
+        tx,
+        payments.flatMap((p) => [p.payerId, p.payeeId])
+      )
       return payments
     })
     await this.announcePayments("deleted", userId, removed)
@@ -391,7 +654,17 @@ class SplitService {
 
   /** Nudges someone who owes you, at most once a day. */
   async remind(userId: string, friendId: string) {
-    const owed = sumParts((await getPositions(userId)).get(friendId))
+    await Relationships.requireAvailable(db, userId, friendId)
+    const parts = (await getPositions(userId)).get(friendId) ?? []
+    const { rows } =
+      await db.execute(sql`SELECT 1 FROM "provisionalEntries" i JOIN users u ON u.id=i.invitee_id
+      WHERE i.inviter_id=${userId} AND i.invitee_id=${friendId} AND i.status='pending' AND NOT u."isPlaceholder" LIMIT 1`)
+    if (rows.length && parts.some((p) => !p.groupId))
+      throw new HttpError(
+        403,
+        "Wait for the invitation to be accepted before reminding them"
+      )
+    const owed = sumParts(parts)
     if (owed <= 0) throw new HttpError(400, "They don't owe you anything")
 
     const [recent] = await db
@@ -411,6 +684,7 @@ class SplitService {
     const people = await getPeople([userId, friendId])
     const me = people.get(userId)!.name
     const friend = people.get(friendId)!
+    await Relationships.requireAvailable(db, userId, friendId)
     await sendPushNotification(
       friendId,
       "Payment reminder",
@@ -457,7 +731,7 @@ class SplitService {
   }
 
   /** Checks a split and works out each person's share, in paise. */
-  private async check(
+  private check(
     userId: string,
     groupId: string | null,
     { participants, paidBy, splitType, totalAmount }: SplitInput
@@ -467,10 +741,8 @@ class SplitService {
       throw new HttpError(400, "A person is listed more than once")
     }
     // Group splits stay inside the group; other splits must involve you.
-    const allowed = groupId
-      ? await areGroupMembers(groupId, [userId, paidBy, ...ids])
-      : paidBy === userId || ids.includes(userId)
-    if (!allowed) throw new HttpError(403, "Not allowed")
+    if (!groupId && paidBy !== userId && !ids.includes(userId))
+      throw new HttpError(403, "Not allowed")
 
     const shares = computeShares(
       splitType,
@@ -497,7 +769,11 @@ class SplitService {
     try {
       const name = await getName(userId)
       for (const [i, person] of participants.entries()) {
-        if (!shares[i]) continue
+        if (
+          !shares[i] ||
+          !(await Direct.canSeeEntry(db, person.userId, "expense", expense.id))
+        )
+          continue
         await BudgetService.check(person.userId, {
           categories: [expense.category],
           dates: [expense.expenseDate ?? undefined],
@@ -529,71 +805,98 @@ class SplitService {
     }
   }
 
-  private async saveShares(
-    ex: Executor,
+  private async checkRoster(
+    tx: Executor,
+    groupId: string,
+    memberIds: string[],
+    input: SplitInput,
+    originalDate?: string
+  ) {
+    const people = [input.paidBy, ...input.participants.map((p) => p.userId)]
+    if (people.some((id) => !memberIds.includes(id)))
+      throw new HttpError(403, "Only current group members can be included")
+    if (originalDate) {
+      const [past] = await tx
+        .select({ id: groupDepartures.userId })
+        .from(groupDepartures)
+        .where(
+          and(
+            eq(groupDepartures.groupId, groupId),
+            inArray(groupDepartures.userId, people),
+            gt(groupDepartures.rejoinedAt, originalDate)
+          )
+        )
+        .limit(1)
+      if (past)
+        throw new HttpError(
+          403,
+          "Create a new split to include a returning member"
+        )
+    }
+  }
+
+  private shareRows(
     splitExpenseId: string,
     { participants, splitType, paidBy }: SplitInput,
     shares: number[]
   ) {
-    await ex.insert(splitExpenseParticipants).values(
-      participants.map(({ userId, value }, i) => ({
-        splitExpenseId,
-        userId,
-        amountOwed: toRupees(shares[i]).toFixed(2),
-        splitValue: splitType === "equal" ? null : String(value ?? 0),
-        isPayer: userId === paidBy,
-      }))
-    )
+    return participants.map(({ userId, value }, i) => ({
+      splitExpenseId,
+      userId,
+      amountOwed: toRupees(shares[i]).toFixed(2),
+      splitValue: splitType === "equal" ? null : Number(value ?? 0).toFixed(2),
+      isPayer: userId === paidBy,
+    }))
   }
 
-  /** Feed entry, push and group note for a change to an expense. */
-  private async announce(
-    what: "created" | "updated" | "deleted",
-    userId: string,
-    expense: {
-      id: string
-      groupId: string | null
-      description: string
-      totalAmount: string
-      paidBy: string
-    },
-    participantIds: string[]
-  ) {
-    const name = await getName(userId)
-    const amount = formatRupees(toPaise(expense.totalAmount))
-    const verb = { created: "Added", updated: "Edited", deleted: "Deleted" }[what]
-    const text = `${verb} ${expense.description} (${amount})`
-    const everyone = [...participantIds, expense.paidBy, userId]
-    const splitExpenseId = what === "deleted" ? null : expense.id
-
-    await ActivityService.log({
-      userId,
-      groupId: expense.groupId,
-      audience: everyone,
-      splitExpenseId,
-      action: `expense_${what}`,
-      description: text,
-      metadata: {
-        description: expense.description,
-        totalAmount: Number(expense.totalAmount),
-        paidBy: expense.paidBy,
-      },
-      push: {
-        to: everyone,
-        title: expense.description,
-        body: `${name} ${verb.toLowerCase()} ${expense.description} (${amount})`,
-        type: what === "created" ? "split_expense" : `expense_${what}`,
-        data: splitExpenseId ? { splitExpenseId } : {},
-      },
-    })
-    if (expense.groupId) {
-      const type = what === "created" ? "expense_added" : `expense_${what}`
-      await GroupChatService.addNote(expense.groupId, userId, type, text, {
-        splitExpenseId,
-        amount: Number(expense.totalAmount),
-        description: expense.description,
-        paidBy: expense.paidBy,
-      })
+  private async announce(event: History.Event, prior?: ExpenseSnapshot) {
+    const { action, groupId, expenseId, performedBy, snapshot: s } = event
+    if (!performedBy) return
+    const name = await getName(performedBy)
+    const type = action === "created" ? "split_expense" : "expense_" + action
+    await Promise.all(
+      History.notifications(event, name, prior).map(
+        async ({ id, title, body }) => {
+          if (
+            !groupId &&
+            (!(await Direct.canSeeEntry(db, id, "expense", expenseId)) ||
+              (await Relationships.hasBlock(db, performedBy, id)))
+          )
+            return
+          return sendPushNotification(
+            id,
+            title,
+            body,
+            { type, splitExpenseId: expenseId },
+            type,
+            { inbox: false }
+          )
+        }
+      )
+    )
+    if (groupId) {
+      const verb =
+        action === "created"
+          ? "Added"
+          : action === "updated"
+            ? "Edited"
+            : "Deleted"
+      await GroupChatService.addNote(
+        groupId,
+        performedBy,
+        action === "created" ? "expense_added" : type,
+        event.hideDetails
+          ? "Deleted an expense"
+          : `${verb} ${s.description} (${formatRupees(toPaise(s.totalAmount))})`,
+        event.hideDetails
+          ? undefined
+          : {
+              splitExpenseId: expenseId,
+              amount: s.totalAmount,
+              description: s.description,
+              paidBy: s.paidBy,
+            }
+      )
     }
   }
 
@@ -628,14 +931,27 @@ class SplitService {
         },
       })
       if (payment.groupId) {
-        await GroupChatService.addNote(payment.groupId, userId, "settlement", text)
+        await GroupChatService.addNote(
+          payment.groupId,
+          userId,
+          "settlement",
+          text
+        )
       }
     }
 
     // One ping for the whole settle-up, with what it came to overall.
     const friendId =
       payments[0].payerId === userId ? payments[0].payeeId : payments[0].payerId
-    const total = payments.reduce(
+    const visible = await Direct.canSeeEntry(
+      db,
+      friendId,
+      "payment",
+      payments[0].batchId
+    )
+    const delivered = payments.filter((p) => p.groupId || visible)
+    if (!delivered.length) return
+    const total = delivered.reduce(
       (sum, p) => sum + (p.payerId === userId ? 1 : -1) * toPaise(p.amount),
       0
     )

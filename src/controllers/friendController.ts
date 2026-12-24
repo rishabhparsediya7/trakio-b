@@ -1,8 +1,26 @@
-import { body } from "express-validator"
+import { body, param } from "express-validator"
 import FriendService from "../services/friendService"
 import { handle, validate } from "../utils/http"
 
 const friendId = body("friendId").isUUID().withMessage("Invalid friend")
+
+export const getRelationship = [
+  ...validate([param("id").isUUID()]),
+  handle((req) => FriendService.relationship(req.userId, req.params.id)),
+]
+export const getBlocked = handle((req) => FriendService.blocked(req.userId))
+export const unfriend = [
+  ...validate([friendId]),
+  handle((req) => FriendService.unfriend(req.userId, req.body.friendId)),
+]
+export const block = [
+  ...validate([friendId]),
+  handle((req) => FriendService.block(req.userId, req.body.friendId)),
+]
+export const unblock = [
+  ...validate([friendId]),
+  handle((req) => FriendService.unblock(req.userId, req.body.friendId)),
+]
 
 export const getFriends = handle((req) => FriendService.list(req.userId))
 
@@ -40,11 +58,17 @@ export const inviteByEmail = [
 export const respondToRequest = [
   ...validate([
     friendId,
+    body("reviewToken").optional().isString().isLength({ min: 64, max: 64 }),
     body("action")
       .isIn(["accept", "reject"])
       .withMessage("Action must be accept or reject"),
   ]),
   handle((req) =>
-    FriendService.respond(req.userId, req.body.friendId, req.body.action)
+    FriendService.respond(
+      req.userId,
+      req.body.friendId,
+      req.body.action,
+      req.body.reviewToken
+    )
   ),
 ]

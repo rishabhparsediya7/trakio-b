@@ -2,6 +2,7 @@ import { Request } from "express"
 import { body } from "express-validator"
 import GroupChatService from "../services/groupChatService"
 import GroupService from "../services/groupService"
+import { readGroup } from "../services/groupHistory"
 import { isGroupCreator, isGroupMember } from "../utils/access"
 import { handle, HttpError, paging, validate } from "../utils/http"
 
@@ -26,7 +27,6 @@ const people = [
 export const getGroupList = handle((req) => GroupService.list(req.userId))
 
 export const getGroupDetails = handle(async (req) => {
-  await requireMember(req.params.id, req)
   return GroupService.details(req.params.id, req.userId)
 })
 
@@ -56,7 +56,7 @@ export const updateGroup = [
   ]),
   handle(async (req) => {
     await requireMember(req.body.groupId, req)
-    return GroupService.update(req.body.groupId, req.body)
+    return GroupService.update(req.body.groupId, req.body, req.userId)
   }),
 ]
 
@@ -83,21 +83,18 @@ export const removeMembers = [
   }),
 ]
 
-export const deleteGroup = handle(async (req) => {
-  if (!(await isGroupCreator(req.body.groupId, req.userId))) {
-    throw new HttpError(403, "Not allowed")
-  }
-  await GroupService.remove(req.body.groupId)
-})
+export const deleteForMe = [
+  ...validate([body("groupId").isUUID().withMessage("Invalid group")]),
+  handle((req) => GroupService.deleteForMe(req.body.groupId, req.userId)),
+]
 
 export const getGroupMessages = handle(async (req) => {
-  await requireMember(req.params.id, req)
+  await readGroup(req.params.id, req.userId)
   const { limit, offset } = paging(req, 50)
-  return GroupChatService.getMessages(req.params.id, limit, offset)
+  return GroupChatService.getMessages(req.params.id, req.userId, limit, offset)
 })
 
 export const exportGroup = handle(async (req, res) => {
-  await requireMember(req.params.id, req)
   const csv = await GroupService.exportCsv(req.params.id, req.userId)
   res.setHeader("Content-Type", "text/csv; charset=utf-8")
   res.setHeader("Content-Disposition", "attachment; filename=group.csv")

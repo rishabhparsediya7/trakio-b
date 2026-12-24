@@ -85,6 +85,34 @@
       "when": 1797632604411,
       "tag": "0011_category_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797692113054,
+      "tag": "0012_group_departures",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797698107320,
+      "tag": "0013_expense_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797844950226,
+      "tag": "0014_provisional_direct_expenses",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797873525919,
+      "tag": "0015_block_and_unfriend",
+      "breakpoints": true
     }
   ]
 }

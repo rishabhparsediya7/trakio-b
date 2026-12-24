@@ -1,5 +1,8 @@
+import { visibleDirectEntry } from "./directInvitations"
 import { inArray, sql } from "drizzle-orm"
 import { db } from "../db"
+import type { Executor } from "./balanceService"
+import { notBlocked } from "./relationshipService"
 import { users } from "../db/schema"
 import MediaService from "./mediaService"
 
@@ -57,12 +60,12 @@ export const knownPeople = (userId: string) => sql`
 export const splitPartners = (userId: string) => sql`
   SELECT other.user_id AS id FROM "splitExpenseParticipants" other
     JOIN "splitExpenses" e ON e.id = other.split_expense_id AND e.group_id IS NULL
-    WHERE e.paid_by = ${userId} OR EXISTS (
+    WHERE ${visibleDirectEntry(userId, "expense", sql`e.id`)} AND (e.paid_by = ${userId} OR EXISTS (
       SELECT 1 FROM "splitExpenseParticipants" mine
-      WHERE mine.split_expense_id = e.id AND mine.user_id = ${userId})
+      WHERE mine.split_expense_id = e.id AND mine.user_id = ${userId}))
   UNION SELECT e.paid_by FROM "splitExpenses" e
     JOIN "splitExpenseParticipants" mine ON mine.split_expense_id = e.id
-    WHERE mine.user_id = ${userId} AND e.group_id IS NULL
+    WHERE mine.user_id = ${userId} AND e.group_id IS NULL AND ${visibleDirectEntry(userId, "expense", sql`e.id`)}
 `
 
 export type Relation = "friend" | "sent" | "received" | null
@@ -71,14 +74,14 @@ export type Relation = "friend" | "sent" | "received" | null
  * Where someone stands with each person: friends, a request you sent, or one
  * they sent you. People with no friend row aren't in the map.
  */
-export const getRelations = async (userId: string) => {
-  const { rows } = await db.execute(sql`
+export const getRelations = async (userId: string, tx: Executor = db) => {
+  const { rows } = await tx.execute(sql`
     SELECT CASE WHEN user_id = ${userId} THEN friend_id ELSE user_id END AS id,
            CASE WHEN status = 'accepted' THEN 'friend'
                 WHEN user_id = ${userId} THEN 'sent' ELSE 'received' END AS relation
     FROM friends
     WHERE (user_id = ${userId} OR friend_id = ${userId})
-      AND status IN ('accepted', 'pending')
+      AND status IN ('accepted', 'pending') AND ${notBlocked(userId, sql`CASE WHEN user_id=${userId} THEN friend_id ELSE user_id END`)}
   `)
   const map = new Map<string, Exclude<Relation, null>>()
   for (const row of rows as {

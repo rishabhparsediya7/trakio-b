@@ -2,7 +2,7 @@ import express from "express"
 import {
   addMembers,
   createGroup,
-  deleteGroup,
+  deleteForMe,
   exportGroup,
   getGroupDetails,
   getGroupList,
@@ -22,7 +22,7 @@ groupRouter.post("/create", createGroup)
 groupRouter.post("/update", updateGroup)
 groupRouter.post("/addMembers", addMembers)
 groupRouter.post("/removeMembers", removeMembers)
-groupRouter.post("/deleteGroup", deleteGroup)
+groupRouter.post("/deleteForMe", deleteForMe)
 groupRouter.get("/:id/messages", getGroupMessages)
 groupRouter.get("/:id/export", exportGroup)
 

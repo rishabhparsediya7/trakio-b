@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node dist/index.js",
-    "dev": "nodemon",
+    "dev": "docker compose up -d --wait mailpit && MAIL_TRANSPORT=smtp SMTP_HOST=127.0.0.1 nodemon",
     "build": "tsc",
     "lint": "prettier --check .",
     "format": "prettier --write .",

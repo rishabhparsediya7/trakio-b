@@ -3,6 +3,7 @@ import {
   createSplit,
   deleteSplit,
   getSplit,
+  splitHistory,
   listEntries,
   remind,
   settle,
@@ -17,6 +18,7 @@ splitRouter.use(authenticateJWT)
 
 splitRouter.post("/create", createSplit)
 splitRouter.get("/details/:id", getSplit)
+splitRouter.get("/:id/history", splitHistory)
 splitRouter.put("/:id", updateSplit)
 splitRouter.delete("/:id", deleteSplit)
 

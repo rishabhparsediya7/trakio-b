@@ -8,14 +8,34 @@ import { escapeHtml } from "./text"
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
-const createTransporter = () => {
-  return nodemailer.createTransport({
+async function sendEmail(mail: nodemailer.SendMailOptions) {
+  const mode =
+    process.env.MAIL_TRANSPORT ??
+    (process.env.NODE_ENV === "production" ? "gmail" : "smtp")
+
+  if (mode === "smtp") {
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST || "127.0.0.1",
+      port: 1025,
+      secure: false,
+    })
+    return transporter.sendMail({ ...mail, from: "Trakio <mail@trakio.test>" })
+  }
+
+  if (mode !== "gmail") {
+    throw new Error("MAIL_TRANSPORT must be smtp or gmail")
+  }
+
+  const { TRANSPORT_EMAIL: user, TRANSPORT_PASSWORD: pass } = process.env
+  if (!user || !pass) {
+    throw new Error("Gmail requires TRANSPORT_EMAIL and TRANSPORT_PASSWORD")
+  }
+
+  const transporter = nodemailer.createTransport({
     service: "Gmail",
-    auth: {
-      user: process.env.TRANSPORT_EMAIL,
-      pass: process.env.TRANSPORT_PASSWORD,
-    },
+    auth: { user, pass },
   })
+  return transporter.sendMail({ ...mail, from: `Trakio <${user}>` })
 }
 
 async function sendTemplateEmail({
@@ -33,16 +53,12 @@ async function sendTemplateEmail({
     const templatePath = path.join(__dirname, "..", "views", templateName)
     const html = pug.renderFile(templatePath, data)
 
-    const transporter = createTransporter()
-    const mailOptions = {
-      from: `Trakio <${process.env.TRANSPORT_EMAIL}>`,
+    return await sendEmail({
       to: email,
       subject,
       text: convert(html),
       html,
-    }
-    const info = await transporter.sendMail(mailOptions)
-    return info
+    })
   } catch (error) {
     console.error(`Error sending ${templateName} email:`, error)
     throw error
@@ -93,8 +109,7 @@ export const sendDeleteAccountEmail = ({
       <p style="font-size:32px; font-weight:700; letter-spacing:6px;">${escapeHtml(otp)}</p>
       <p style="font-size:14px; color:#5A5668;">Deleting can't be undone. If you didn't ask for this, ignore this email and your account stays as it is.</p>
     </div>`
-  return createTransporter().sendMail({
-    from: `Trakio <${process.env.TRANSPORT_EMAIL}>`,
+  return sendEmail({
     to: email,
     subject: "Your code to delete your Trakio account",
     text: convert(html),
@@ -117,14 +132,34 @@ const sendNoteEmail = async (mail: {
       <a href="${escapeHtml(mail.appUrl)}" style="display:inline-block; margin-top:12px; background:#2438E0; color:#fff; padding:12px 20px; border-radius:10px; text-decoration:none; font-weight:600;">Open Trakio</a>
       <p style="font-size:12px; color:#5A5668; margin-top:24px;">If you didn't expect this, you can ignore this email.</p>
     </div>`
-  return createTransporter().sendMail({
-    from: `Trakio <${process.env.TRANSPORT_EMAIL}>`,
+  return sendEmail({
     to: mail.email,
     subject: mail.subject,
     text: convert(html),
     html,
   })
 }
+
+export const sendGroupInviteEmail = ({
+  email,
+  inviterName,
+  groupName,
+  appUrl,
+}: {
+  email: string
+  inviterName: string
+  groupName: string
+  appUrl: string
+}) =>
+  sendNoteEmail({
+    email,
+    appUrl,
+    subject: `${inviterName} added you to ${groupName} on Trakio`,
+    heading: `${inviterName} added you to ${groupName}`,
+    lines: [
+      "Sign up for Trakio with this email address to find the group in your Groups tab.",
+    ],
+  })
 
 export const sendSplitInviteEmail = ({
   email,
@@ -183,6 +218,6 @@ export const sendFriendInviteEmail = ({
     heading: `${inviterName} wants to split expenses with you`,
     lines: [
       "Trakio is where friends split bills and settle up.",
-      `Sign up with this email and you and ${inviterName} are friends straight away, with any shared expenses already there.`,
+      `Sign up with this email to review your invitation and any previous expenses from ${inviterName}. Accept once to become friends and start sharing expenses.`,
     ],
   })

@@ -1,9 +1,15 @@
-import { and, eq, or, sql } from "drizzle-orm"
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm"
 import { db } from "../db"
-import { friends, users } from "../db/schema"
+import { friends, userBlocks, users } from "../db/schema"
+import * as Relationships from "./relationshipService"
 import { sendPushNotification } from "../firebaseAdmin"
-import { getIO, onlineUsers } from "../socket"
+import { getIO, onlineUsers, notifyRelationshipChange } from "../socket"
 import { HttpError } from "../utils/http"
+import {
+  lockDirectLedger,
+  reviewInvitation,
+  decideInvitation,
+} from "./directInvitations"
 import { toRupees } from "../utils/money"
 import { sendFriendInviteEmail } from "../utils/sendMail"
 import { getPositions, sumParts } from "./balanceService"
@@ -28,15 +34,46 @@ const emit = (userId: string, event: string, payload: object) => {
 }
 
 class FriendService {
+  relationship = Relationships.getRelationship
+  private relationshipChanged(userId: string, friendId: string) {
+    notifyRelationshipChange(userId, friendId)
+  }
+  async unfriend(userId: string, friendId: string) {
+    await Relationships.endRelationship(userId, friendId, false)
+    this.relationshipChanged(userId, friendId)
+  }
+  async block(userId: string, friendId: string) {
+    await Relationships.endRelationship(userId, friendId, true)
+    this.relationshipChanged(userId, friendId)
+  }
+  async unblock(userId: string, friendId: string) {
+    await Relationships.unblock(userId, friendId)
+    this.relationshipChanged(userId, friendId)
+  }
+  async blocked(userId: string) {
+    const rows = await db
+      .select({ id: userBlocks.blockedId, createdAt: userBlocks.createdAt })
+      .from(userBlocks)
+      .where(eq(userBlocks.blockerId, userId))
+      .orderBy(desc(userBlocks.createdAt))
+    const people = await getPeople(rows.map((r) => r.id))
+    return rows.map((r) => ({
+      id: r.id,
+      name: people.get(r.id)?.name ?? "Deleted user",
+      profilePicture: people.get(r.id)?.profilePicture ?? null,
+      createdAt: r.createdAt,
+    }))
+  }
   /**
    * The people screen and the home balance: friends, invited people, and anyone
    * with an open balance, each with their balance split by group.
    */
   async list(userId: string) {
-    const [positions, relations, { rows }] = await Promise.all([
-      getPositions(userId),
-      getRelations(userId),
-      db.execute(sql`
+    const [positions, relations, { rows }, { rows: pendingInvitations }] =
+      await Promise.all([
+        getPositions(userId),
+        getRelations(userId),
+        db.execute(sql`
         SELECT person.id, bool_or(person.friend) AS "isFriend",
                m.message AS "lastMessage", m.nonce, m.sent_at AS "lastMessageTime"
         FROM (
@@ -60,7 +97,10 @@ class FriendService {
         WHERE person.id <> ${userId}
         GROUP BY person.id, m.message, m.nonce, m.sent_at
       `),
-    ])
+        db.execute(
+          sql`SELECT count(DISTINCT i.inviter_id)::int AS count FROM "provisionalEntries" i JOIN friends f ON f.user_id=i.inviter_id AND f.friend_id=i.invitee_id AND f.status='pending' WHERE i.invitee_id=${userId} AND i.status='pending'`
+        ),
+      ])
     const known = new Map((rows as any[]).map((row) => [row.id as string, row]))
     const people = await getPeople([...known.keys(), ...positions.keys()])
 
@@ -89,6 +129,12 @@ class FriendService {
           lastMessageTime: row?.lastMessageTime ?? null,
         }
       })
+      .filter(
+        (person) =>
+          person.isFriend ||
+          person.parts.length > 0 ||
+          (person.isPlaceholder && person.relation === "sent")
+      )
       .sort(
         (a, b) =>
           Math.abs(b.balance) - Math.abs(a.balance) ||
@@ -112,6 +158,7 @@ class FriendService {
         net: toRupees(Math.round((youAreOwed - youOwe) * 100)),
       },
       people: list,
+      pendingInvitations: Number(pendingInvitations[0]?.count ?? 0),
     }
   }
 
@@ -136,7 +183,8 @@ class FriendService {
       .where(
         and(
           eq(friends.status, "pending"),
-          or(eq(friends.userId, userId), eq(friends.friendId, userId))
+          or(eq(friends.userId, userId), eq(friends.friendId, userId)),
+          Relationships.notBlocked(userId, sql`${users.id}`)
         )
       )
       .orderBy(sql`${friends.createdAt} DESC`)
@@ -144,6 +192,9 @@ class FriendService {
       rows.map(async (row) => ({
         ...row,
         profilePicture: await MediaService.photoUrl(row.profilePicture),
+        review: row.sentByYou
+          ? null
+          : await reviewInvitation(db, userId, row.friendId),
       }))
     )
     return {
@@ -158,29 +209,37 @@ class FriendService {
    * (again), so the same button can resend it.
    */
   async request(userId: string, friendId: string): Promise<RequestResult> {
-    if (friendId === userId) throw new HttpError(400, "That's you")
-    const [friend] = await db
-      .select({
-        id: users.id,
-        email: users.email,
-        isPlaceholder: users.isPlaceholder,
-      })
-      .from(users)
-      .where(eq(users.id, friendId))
-    if (!friend) throw new HttpError(404, "Person not found")
+    if (friendId.toLowerCase() === userId.toLowerCase())
+      throw new HttpError(400, "That's you")
+    const { friend, relation } = await db.transaction(async (tx) => {
+      await lockDirectLedger(tx)
+      await Relationships.requireAvailable(tx, userId, friendId)
+      const [friend] = await tx
+        .select({
+          id: users.id,
+          email: users.email,
+          isPlaceholder: users.isPlaceholder,
+        })
+        .from(users)
+        .where(and(eq(users.id, friendId), isNull(users.deletedAt)))
+      if (!friend) throw new HttpError(404, "Person not found")
 
-    const relation = (await getRelations(userId)).get(friendId)
+      const relation = (await getRelations(userId, tx)).get(
+        friendId.toLowerCase()
+      )
+      if (!relation)
+        await tx
+          .insert(friends)
+          .values({ userId, friendId, status: "pending" })
+          .onConflictDoNothing()
+      return { friend, relation }
+    })
     if (relation === "friend") return "friend"
     if (relation === "received") {
       await this.respond(userId, friendId, "accept")
       return "friend"
     }
-    if (relation !== "sent") {
-      await db
-        .insert(friends)
-        .values({ userId, friendId, status: "pending" })
-        .onConflictDoNothing()
-    }
+    await Relationships.requireAvailable(db, userId, friendId)
 
     const name = await getName(userId)
     if (friend.isPlaceholder) {
@@ -213,16 +272,21 @@ class FriendService {
 
   /** Takes back a request you sent, or an invite you sent by email. */
   async cancel(userId: string, friendId: string) {
-    const removed = await db
-      .delete(friends)
-      .where(
-        and(
-          eq(friends.userId, userId),
-          eq(friends.friendId, friendId),
-          eq(friends.status, "pending")
+    const removed = await db.transaction(async (tx) => {
+      await lockDirectLedger(tx)
+      const changed = await tx
+        .delete(friends)
+        .where(
+          and(
+            eq(friends.userId, userId),
+            eq(friends.friendId, friendId),
+            eq(friends.status, "pending")
+          )
         )
-      )
-      .returning()
+        .returning()
+      if (changed.length) await decideInvitation(tx, friendId, userId, false)
+      return changed
+    })
     if (removed.length === 0) throw new HttpError(404, "Request not found")
   }
 
@@ -242,7 +306,7 @@ class FriendService {
         LEFT JOIN "groupMembers" mine
           ON mine."groupId" = theirs."groupId" AND mine."userId" = ${userId}
         LEFT JOIN groups g ON g.id = mine."groupId"
-        WHERE known.id <> ${userId}
+        WHERE known.id <> ${userId} AND ${Relationships.notBlocked(userId, sql`known.id`)}
         GROUP BY known.id
       `),
     ])
@@ -275,47 +339,45 @@ class FriendService {
       )
   }
 
-  /**
-   * Someone invited before they joined has just signed up: everyone who asked
-   * becomes their friend, and hears about it.
-   */
-  async acceptInvites(userId: string) {
-    const accepted = await db
-      .update(friends)
-      .set({ status: "accepted" })
-      .where(and(eq(friends.friendId, userId), eq(friends.status, "pending")))
-      .returning({ inviterId: friends.userId })
-    if (accepted.length === 0) return
-    const name = await getName(userId)
-    for (const { inviterId } of accepted) {
-      emit(inviterId, "splink_response", { byUserId: userId, action: "accept" })
-      await sendPushNotification(
-        inviterId,
-        `${name} joined Trakio`,
-        `You and ${name} are friends now`,
-        { senderId: userId, type: "splink_response", action: "accept" },
-        "splink_response"
-      )
-    }
-  }
-
-  async respond(userId: string, friendId: string, action: "accept" | "reject") {
+  async respond(
+    userId: string,
+    friendId: string,
+    action: "accept" | "reject",
+    reviewToken?: string
+  ) {
     const request = and(
       eq(friends.userId, friendId),
       eq(friends.friendId, userId),
       eq(friends.status, "pending")
     )
     // A database trigger adds the other direction when one is accepted.
-    const changed =
-      action === "accept"
-        ? await db
-            .update(friends)
-            .set({ status: "accepted" })
-            .where(request)
-            .returning()
-        : await db.delete(friends).where(request).returning()
+    const changed = await db.transaction(async (tx) => {
+      await lockDirectLedger(tx)
+      await Relationships.requireAvailable(tx, userId, friendId)
+      const result =
+        action === "accept"
+          ? await tx
+              .update(friends)
+              .set({ status: "accepted" })
+              .where(request)
+              .returning()
+          : await tx.delete(friends).where(request).returning()
+      if (result.length)
+        await decideInvitation(
+          tx,
+          userId,
+          friendId,
+          action === "accept",
+          reviewToken
+        )
+      if (result.length && action === "accept")
+        await Relationships.reopenFriendship(tx, userId, friendId)
+      return result
+    })
     if (changed.length === 0) throw new HttpError(404, "Request not found")
 
+    this.relationshipChanged(userId, friendId)
+    if (await Relationships.hasBlock(db, userId, friendId)) return
     emit(friendId, "splink_response", { byUserId: userId, action })
     // "Not now" stays quiet: nobody gets told they were turned down.
     if (action === "reject") return
