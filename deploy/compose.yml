@@ -31,7 +31,7 @@ services:
     image: trakio-api:latest
     restart: unless-stopped
     env_file: .env
-    environment: {DB_HOST: db, DB_PORT: "5432", DB_SSL: "false", PORT: "8000"}
+    environment: {DB_HOST: db, DB_PORT: "5432", DB_SSL: "false", PORT: "8000", MAIL_TRANSPORT: gmail}
     volumes:
       # Fails loudly if the key is missing, instead of Docker creating a folder.
       - {type: bind, source: ./serviceAccountKey.json, target: /app/serviceAccountKey.json, read_only: true, bind: {create_host_path: false}}
