@@ -266,6 +266,55 @@ export const friends = pgTable(
   ]
 )
 
+// Pairs whose settled relationship was ended. Keep the marker until they
+// establish a new accepted friendship, including after an unblock.
+export const friendshipEnds = pgTable(
+  "friendshipEnds",
+  {
+    firstId: uuid("first_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    secondId: uuid("second_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    endedAt: timestamp("ended_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.firstId, table.secondId] }),
+    check(
+      "friendshipEnds_order_check",
+      sql`${table.firstId} < ${table.secondId}`
+    ),
+    index("friendshipEnds_second_idx").on(table.secondId),
+  ]
+)
+
+// Blocking is directional. Each person can remove only their own block.
+export const userBlocks = pgTable(
+  "userBlocks",
+  {
+    blockerId: uuid("blocker_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    blockedId: uuid("blocked_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.blockerId, table.blockedId] }),
+    check(
+      "userBlocks_distinct_check",
+      sql`${table.blockerId} <> ${table.blockedId}`
+    ),
+    index("userBlocks_blocked_idx").on(table.blockedId),
+  ]
+)
+
 // Records written on behalf of an unregistered contact. Keep the decision
 // independent of the friendship so declining or cancelling cannot expose debt.
 export const provisionalEntries = pgTable(

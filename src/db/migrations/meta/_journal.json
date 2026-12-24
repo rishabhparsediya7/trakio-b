@@ -106,6 +106,13 @@
       "when": 1797844950226,
       "tag": "0014_provisional_direct_expenses",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797873525919,
+      "tag": "0015_block_and_unfriend",
+      "breakpoints": true
     }
   ]
 }
