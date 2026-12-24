@@ -21,7 +21,7 @@ You need Node 22, Yarn and Docker.
 3. `yarn db:up` starts Postgres 17 in Docker (container `trakio-db`, volume `trakio-pgdata`), using the `DB_*` values from `.env`.
 4. `yarn db:migrate` creates the tables. It also seeds categories and payment methods into an empty database.
 5. `yarn model:fetch` downloads the small model (34 MB) that guesses categories. Without it, guesses come from keywords only.
-6. `yarn dev` runs the API with nodemon on `PORT`, reloading on change.
+6. `yarn dev` starts Mailpit and runs the API with nodemon on `PORT`, reloading on change. Open [the local inbox](http://127.0.0.1:8025) for signup codes, invitations, and other email.
 7. Optional: `yarn seed:demo` fills **your** account (the only real account in the database, or the one you name with `--email you@example.com`) with demo friends, groups, splits, payments, personal expenses and a budget. `yarn seed:demo --reset` removes it all again. Demo users can't sign in.
 
 | Name | What it is |
@@ -32,7 +32,7 @@ You need Node 22, Yarn and Docker.
 | `JWT_SECRET` | Signs access and refresh tokens; the server refuses to start without it |
 | `JWT_ACCESS_EXPIRY_SECONDS`, `JWT_REFRESH_EXPIRY_DAYS` | Token lifetimes |
 | `GOOGLE_WEB_CLIENT_ID` | Verifies Google sign-in tokens |
-| `TRANSPORT_EMAIL`, `TRANSPORT_PASSWORD` | SMTP account for OTP, invite and reminder emails |
+| `TRANSPORT_EMAIL`, `TRANSPORT_PASSWORD` | Production Gmail sender and credentials. Local Mailpit needs no credentials. |
 | `OTP_EXPIRATION_MINUTES` | How long an OTP is valid |
 | `APP_INVITE_URL` | Link put in invite emails |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 for profile and group pictures |
@@ -43,7 +43,7 @@ Push notifications also need `serviceAccountKey.json` (a Firebase service accoun
 
 | Script | What it does |
 | --- | --- |
-| `yarn dev` | API with reload |
+| `yarn dev` | Start Mailpit and run the API with reload |
 | `yarn build`, `yarn start` | Compile to `dist/` and run it |
 | `yarn db:up`, `yarn db:down` | Start or stop the Docker database |
 | `yarn db:generate` | Make a migration from changes in `src/db/schema` |
@@ -52,7 +52,9 @@ Push notifications also need `serviceAccountKey.json` (a Firebase service accoun
 | `yarn seed:demo` | Demo data for one account (`--email`, `--reset`) |
 | `yarn lint`, `yarn format` | Prettier check or fix |
 
-`docker compose up -d app` runs the published API image next to the database, if you want everything in Docker.
+`docker compose up -d --build app` builds the API from your checkout and runs it with Postgres and Mailpit. Both local startup paths capture email in Mailpit. If you tunnel the API through ngrok, the inbox stays at [http://127.0.0.1:8025](http://127.0.0.1:8025) on your computer. Run `docker compose stop mailpit` to stop the inbox.
+
+The production Compose stack selects Gmail and uses the production sender credentials. For direct API runs, `MAIL_TRANSPORT` can select `smtp` or `gmail`. If unset, the API defaults to Gmail when `NODE_ENV=production` and localhost SMTP otherwise.
 
 ## How it is built
 
