@@ -4,6 +4,7 @@ import { groupDepartures, groupMembers, groups, users } from "../db/schema"
 import { getIO } from "../socket"
 import { HttpError } from "../utils/http"
 import { toRupees } from "../utils/money"
+import { sendGroupInviteEmail } from "../utils/sendMail"
 import { csvCell } from "../utils/text"
 import ActivityService from "./activityService"
 import { Debt, debtsOf, getGroupLines, netsOf } from "./balanceService"
@@ -240,7 +241,9 @@ class GroupService {
     userId: string,
     fields: GroupFields & { name: string; members?: string[] }
   ) {
-    const others = (fields.members ?? []).filter((id) => id !== userId)
+    const others = [
+      ...new Set((fields.members ?? []).filter((id) => id !== userId)),
+    ]
     await this.requireUsers(others)
     const group = await db.transaction(async (tx) => {
       await lockDirectLedger(tx)
@@ -254,7 +257,7 @@ class GroupService {
         })
         .returning()
       await tx.insert(groupMembers).values(
-        [...new Set([userId, ...others])].map((id) => ({
+        [userId, ...others].map((id) => ({
           groupId: created.id,
           userId: id,
         }))
@@ -262,6 +265,8 @@ class GroupService {
       return created
     })
     updateRoom(group.id, [userId, ...others], "join")
+    const actorName = await getName(userId)
+    void this.emailNewMembers(group.name, actorName, others)
     await ActivityService.log({
       userId,
       groupId: group.id,
@@ -270,7 +275,7 @@ class GroupService {
       push: {
         to: others,
         title: group.name,
-        body: `${await getName(userId)} added you to ${group.name}`,
+        body: `${actorName} added you to ${group.name}`,
         type: "group",
         data: { groupId: group.id },
       },
@@ -327,6 +332,8 @@ class GroupService {
       getPeople([actorId, ...added]),
     ])
     const names = added.map((id) => people.get(id)!.name).join(", ")
+    const actorName = people.get(actorId)!.name
+    void this.emailNewMembers(group.name, actorName, added)
     await ActivityService.log({
       userId: actorId,
       groupId,
@@ -336,7 +343,7 @@ class GroupService {
       push: {
         to: added,
         title: group.name,
-        body: `${people.get(actorId)!.name} added you to ${group.name}`,
+        body: `${actorName} added you to ${group.name}`,
         type: "group",
         data: { groupId },
       },
@@ -475,6 +482,40 @@ class GroupService {
       ]),
     ]
     return table.map((row) => row.map(csvCell).join(",")).join("\r\n")
+  }
+
+  private async emailNewMembers(
+    groupName: string,
+    inviterName: string,
+    ids: string[]
+  ) {
+    if (!ids.length) return
+
+    try {
+      const recipients = await db
+        .select({ email: users.email })
+        .from(users)
+        .where(
+          and(
+            inArray(users.id, ids),
+            eq(users.isPlaceholder, true),
+            isNull(users.deletedAt)
+          )
+        )
+      const appUrl = process.env.APP_INVITE_URL || "https://trakio.app"
+
+      // Membership has already been saved. A delivery failure shouldn't
+      // affect the group operation or the invitations to other recipients.
+      await Promise.all(
+        recipients.map(({ email }) =>
+          sendGroupInviteEmail({ email, inviterName, groupName, appUrl }).catch(
+            (error) => console.error("Group invitation email failed:", error)
+          )
+        )
+      )
+    } catch (error) {
+      console.error("Could not look up group invitation recipients:", error)
+    }
   }
 
   private async requireUsers(ids: string[]) {

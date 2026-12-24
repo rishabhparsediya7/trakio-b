@@ -126,6 +126,27 @@ const sendNoteEmail = async (mail: {
   })
 }
 
+export const sendGroupInviteEmail = ({
+  email,
+  inviterName,
+  groupName,
+  appUrl,
+}: {
+  email: string
+  inviterName: string
+  groupName: string
+  appUrl: string
+}) =>
+  sendNoteEmail({
+    email,
+    appUrl,
+    subject: `${inviterName} added you to ${groupName} on Trakio`,
+    heading: `${inviterName} added you to ${groupName}`,
+    lines: [
+      "Sign up for Trakio with this email address to find the group in your Groups tab.",
+    ],
+  })
+
 export const sendSplitInviteEmail = ({
   email,
   inviterName,
