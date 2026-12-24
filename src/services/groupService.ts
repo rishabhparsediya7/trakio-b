@@ -9,6 +9,8 @@ import ActivityService from "./activityService"
 import { Debt, debtsOf, getGroupLines, netsOf } from "./balanceService"
 import GroupChatService from "./groupChatService"
 import { getName, getPeople, getRelations } from "./peopleService"
+import { lockDirectLedger } from "./directInvitations"
+import { requireCompatibleRoster } from "./relationshipService"
 import {
   lockGroup,
   openDeparture,
@@ -241,6 +243,8 @@ class GroupService {
     const others = (fields.members ?? []).filter((id) => id !== userId)
     await this.requireUsers(others)
     const group = await db.transaction(async (tx) => {
+      await lockDirectLedger(tx)
+      await requireCompatibleRoster(tx, [userId, ...others])
       const [created] = await tx
         .insert(groups)
         .values({
@@ -289,7 +293,9 @@ class GroupService {
   async addMembers(groupId: string, members: string[], actorId: string) {
     await this.requireUsers(members)
     const added = await db.transaction(async (tx) => {
-      await lockGroup(tx, groupId, actorId)
+      await lockDirectLedger(tx)
+      const { memberIds } = await lockGroup(tx, groupId, actorId)
+      await requireCompatibleRoster(tx, [...memberIds, ...members])
       const ids = (
         await tx
           .insert(groupMembers)
@@ -346,6 +352,7 @@ class GroupService {
   /** Leaving and being removed. Nobody goes while they still owe or are owed. */
   async removeMembers(groupId: string, members: string[], actorId: string) {
     const { leaving, staying } = await db.transaction(async (tx) => {
+      await lockDirectLedger(tx)
       const { group, memberIds } = await lockGroup(tx, groupId, actorId)
       if (
         members.some((id) => id !== actorId) &&

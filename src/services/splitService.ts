@@ -31,6 +31,7 @@ import { sendReminderEmail, sendSplitInviteEmail } from "../utils/sendMail"
 import { containing } from "../utils/text"
 import * as History from "./expenseHistoryService"
 import * as Direct from "./directInvitations"
+import * as Relationships from "./relationshipService"
 import ActivityService from "./activityService"
 import { Executor, getPositions, Part, sumParts } from "./balanceService"
 import BudgetService from "./budgetService"
@@ -85,6 +86,12 @@ export interface Entry {
 }
 
 const APP_URL = () => process.env.APP_INVITE_URL || "https://trakio.app"
+
+const involved = (snapshot: ExpenseSnapshot) => [
+  snapshot.createdBy,
+  snapshot.paidBy,
+  ...snapshot.participants.map((p) => p.userId),
+]
 
 const lockedExpense = (alias: SQL) =>
   previouslySettled(
@@ -211,6 +218,7 @@ class SplitService {
         snapshot: History.snapshot(created, people),
       }
       if (!groupId) {
+        await Relationships.requireNoNewClosedPair(tx, involved(saved.snapshot))
         const contacts = await Direct.validateDirect(tx, userId, saved.snapshot)
         await Direct.recordProvisional(
           tx,
@@ -220,6 +228,8 @@ class SplitService {
           contacts
         )
       }
+      if (!groupId)
+        await Relationships.requireClosedBalances(tx, involved(saved.snapshot))
       await History.record(tx, saved)
       return { saved, created }
     })
@@ -255,6 +265,11 @@ class SplitService {
       const next = History.snapshot({ ...bill, ...columns }, people)
       if (!History.changes(prior, next).length) return null
       if (!bill.groupId) {
+        await Relationships.requireNoNewClosedPair(
+          tx,
+          involved(next),
+          involved(prior)
+        )
         const contacts = await Direct.validateDirect(
           tx,
           userId,
@@ -281,6 +296,11 @@ class SplitService {
         version: version + 1,
         snapshot: History.snapshot(updated, people),
       }
+      if (!bill.groupId)
+        await Relationships.requireClosedBalances(tx, [
+          ...involved(prior),
+          ...involved(next),
+        ])
       await History.record(tx, saved, prior)
       return { saved, prior, updated, shares }
     })
@@ -317,6 +337,8 @@ class SplitService {
       }
       await History.record(tx, saved, prior)
       await tx.delete(splitExpenses).where(eq(splitExpenses.id, id))
+      if (!bill.groupId)
+        await Relationships.requireClosedBalances(tx, involved(prior))
       return saved
     })
     await this.announce(event, event.snapshot)
@@ -621,6 +643,10 @@ class SplitService {
           payments.map((p) => p.id)
         )
       )
+      await Relationships.requireClosedBalances(
+        tx,
+        payments.flatMap((p) => [p.payerId, p.payeeId])
+      )
       return payments
     })
     await this.announcePayments("deleted", userId, removed)
@@ -628,6 +654,7 @@ class SplitService {
 
   /** Nudges someone who owes you, at most once a day. */
   async remind(userId: string, friendId: string) {
+    await Relationships.requireAvailable(db, userId, friendId)
     const parts = (await getPositions(userId)).get(friendId) ?? []
     const { rows } =
       await db.execute(sql`SELECT 1 FROM "provisionalEntries" i JOIN users u ON u.id=i.invitee_id
@@ -657,6 +684,7 @@ class SplitService {
     const people = await getPeople([userId, friendId])
     const me = people.get(userId)!.name
     const friend = people.get(friendId)!
+    await Relationships.requireAvailable(db, userId, friendId)
     await sendPushNotification(
       friendId,
       "Payment reminder",
@@ -831,7 +859,8 @@ class SplitService {
         async ({ id, title, body }) => {
           if (
             !groupId &&
-            !(await Direct.canSeeEntry(db, id, "expense", expenseId))
+            (!(await Direct.canSeeEntry(db, id, "expense", expenseId)) ||
+              (await Relationships.hasBlock(db, performedBy, id)))
           )
             return
           return sendPushNotification(
