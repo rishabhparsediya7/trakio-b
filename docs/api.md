@@ -53,6 +53,11 @@ There is no group-wide delete route.
 | Method | Path | What it does |
 | --- | --- | --- |
 | GET | `/api/friends` | Home balance and the people list: `{ summary, people, pendingInvitations }`. Each person has `balance`, `parts` (per group, `null` for just you two), `isFriend`, `isPlaceholder`, `relation` (`friend`, `sent`, `received` or `null`) and the last chat message. People you invited by email are listed too. |
+| GET | `/api/friends/:id/relationship` | Relationship status, overall balance, common active groups, and whether block or unfriend is currently allowed. |
+| GET | `/api/friends/blocked` | The people you have blocked. |
+| POST | `/api/friends/unfriend` | `{ friendId }`. Ends an accepted friendship once both overall balances are zero and there are no common active groups. |
+| POST | `/api/friends/block` | `{ friendId }`. Same eligibility rules. Ends any friendship or pending request and prevents new direct interactions. |
+| POST | `/api/friends/unblock` | `{ friendId }`. Removes your block only. A new accepted friend request is required to reconnect. |
 | GET | `/api/friends/requests` | `{ received, sent }`, newest first. Each has `isPlaceholder` (an email invite to someone not on Trakio) and `createdAt`. Incoming requests with provisional expenses include `review` with entries, balance and a review token. |
 | GET | `/api/friends/suggestions` | People you share a group or split with, or who asked you, who aren't friends yet: `relation` and the shared `groups`. |
 | POST | `/api/friends/request` | `{ friendId }` → `{ result }`: `sent`, `friend` (they had asked you, so it's accepted) or `invited` (not on Trakio: the invite email goes out, again on a repeat). Repeating a request is safe. Invitations with provisional entries require review before acceptance. |
@@ -64,6 +69,8 @@ There is no group-wide delete route.
 | GET | `/api/users/me` | Your profile. |
 | PUT | `/api/users/update-profile` | `{ name?, phoneNumber? }` |
 | POST | `/api/users/upload-profile-pic` | Multipart `image`. |
+
+Block and unfriend return 409 when either person still has an overall balance or they share an active group. A block hides both people from each other’s search and suggestions, and prevents direct messaging and reminders. The ended relationship stays recorded until a new friendship is accepted, so old financial changes cannot reopen a settled balance and new shared expenses or group memberships cannot bypass the decision. Previous history remains readable.
 
 ## Activity and notifications
 
