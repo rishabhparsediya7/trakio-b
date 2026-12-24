@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm"
 import { sendPushNotification } from "./firebaseAdmin"
 import GroupChatService from "./services/groupChatService"
 import { getRelations } from "./services/peopleService"
+import {lockDirectLedger} from "./services/directInvitations"
 import { isGroupMember, isUuid } from "./utils/access"
 import { HttpError } from "./utils/http"
 import { verifyAccessToken } from "./utils/jwt"
@@ -94,33 +95,54 @@ export function initSocket(server: any) {
 
     socket.on(
       "send-message",
-      async (payload: MessagePayload) => {
+      async (
+        payload: MessagePayload,
+        ack?: (result: { ok: boolean; message?: string }) => void
+      ) => {
+        let replied = false
+        const reply = (ok: boolean, message?: string) => {
+          if (!replied && typeof ack === "function") {
+            replied = true
+            ack({ ok, message })
+          }
+        }
         const senderId = userId
         const { receiverId, message, nonce } = payload ?? {}
-        if (!isUuid(receiverId) || !message || !nonce) return
+        if (!isUuid(receiverId) || !message || !nonce) {
+          reply(false, "Invalid message")
+          return
+        }
         console.log(`📨 Encrypted message from ${senderId} to ${receiverId}`)
 
         try {
-          if ((await getRelations(senderId)).get(receiverId) !== "friend") return
-          const keyResult = await db
-            .select({ publicKey: userKeys.publicKey })
-            .from(userKeys)
-            .where(eq(userKeys.userId, senderId))
-            .limit(1)
-
-          if (keyResult.length === 0) {
-            console.warn(`⚠️ No public key found for sender ${senderId}`)
+          const senderPublicKey = await db.transaction(async (tx) => {
+            await lockDirectLedger(tx)
+            if (
+              (await getRelations(senderId, tx)).get(
+                receiverId.toLowerCase()
+              ) !== "friend"
+            )
+              return null
+            const [key] = await tx
+              .select({ publicKey: userKeys.publicKey })
+              .from(userKeys)
+              .where(eq(userKeys.userId, senderId))
+            if (!key) return null
+            await tx
+              .insert(messages)
+              .values({ senderId, receiverId, message, nonce })
+            return key.publicKey
+          })
+          if (!senderPublicKey) {
+            reply(false, "Direct messaging is unavailable")
             return
           }
-
-          const senderPublicKey = keyResult[0].publicKey
-
-          await db.insert(messages).values({
-            senderId,
-            receiverId,
-            message,
-            nonce,
-          })
+          reply(true)
+          if (
+            (await getRelations(senderId)).get(receiverId.toLowerCase()) !==
+            "friend"
+          )
+            return
 
           const receiverSocketId = onlineUsers.get(receiverId)
           if (receiverSocketId) {
@@ -158,6 +180,7 @@ export function initSocket(server: any) {
             )
           }
         } catch (err) {
+          reply(false, "Could not send the message")
           console.error("❌ send-message failed:", (err as Error).message)
         }
       }
@@ -212,6 +235,11 @@ export function initSocket(server: any) {
       }
     )
   })
+}
+
+// Refresh each signed-in device without sending a user-facing notification.
+export const notifyRelationshipChange = (a: string, b: string) => {
+  io?.to([`user:${a}`, `user:${b}`]).emit("relationships_changed", {})
 }
 
 export const getIO = () => {
