@@ -2,6 +2,7 @@
 # because this build needs yarn.lock.
 node_modules
 dist
+coverage
 .env*
 .git
 uploads
@@ -9,3 +10,5 @@ downloads
 serviceAccountKey.json
 deploy
 models
+tests
+tsconfig.test.json

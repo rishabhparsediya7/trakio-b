@@ -5,6 +5,7 @@ The server behind [Trakio](https://github.com/rishabhparsediya7/trakio-rn), a sp
 The app's README explains the product and the screens. This one is about running and changing the server.
 
 - [Run it locally](#run-it-locally)
+- [Test the backend](#test-the-backend)
 - [How it is built](#how-it-is-built)
 - [The balance engine](#the-balance-engine)
 - [Database and migrations](#database-and-migrations)
@@ -33,6 +34,7 @@ You need Node 22, Yarn and Docker.
 | `JWT_ACCESS_EXPIRY_SECONDS`, `JWT_REFRESH_EXPIRY_DAYS` | Token lifetimes |
 | `GOOGLE_WEB_CLIENT_ID` | Verifies Google sign-in tokens |
 | `TRANSPORT_EMAIL`, `TRANSPORT_PASSWORD` | Production Gmail sender and credentials. Local Mailpit needs no credentials. |
+| `SMTP_HOST`, `SMTP_PORT` | Optional SMTP address and port. Defaults to `127.0.0.1:1025`. |
 | `OTP_EXPIRATION_MINUTES` | How long an OTP is valid |
 | `APP_INVITE_URL` | Link put in invite emails |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 for profile and group pictures |
@@ -56,6 +58,24 @@ Push notifications also need `serviceAccountKey.json` (a Firebase service accoun
 
 The production Compose stack selects Gmail and uses the production sender credentials. For direct API runs, `MAIL_TRANSPORT` can select `smtp` or `gmail`. If unset, the API defaults to Gmail when `NODE_ENV=production` and localhost SMTP otherwise.
 
+## Test the backend
+
+Run these commands from the backend root after `yarn install`.
+
+| Command | What it runs |
+| --- | --- |
+| `yarn test` | Type-checks the app and tests, then runs unit and integration tests. |
+| `yarn test:coverage` | Runs the full suite and reports coverage across the backend TypeScript source, including files the tests never load. |
+| `yarn test:unit` | Runs unit tests without Docker. |
+| `yarn test:integration` | Runs the API and database suites, including real Mailpit delivery. Requires Docker Compose. |
+| `yarn test:typecheck` | Type-checks the app and tests without building them. |
+
+The integration runner starts its own PostgreSQL and Mailpit project on free loopback ports, applies migrations to temporary databases, and removes its containers and data when the run ends. It can run alongside the local app and uses a temporary Firebase credential for SDK initialization. The signup test uses the delivered OTP to verify the account. The group test checks delivery both during creation and through Add Members.
+
+Coverage prints a summary in the terminal and writes a file-by-file report to `coverage/index.html`.
+
+On GitHub, use **Actions → Test backend → Run workflow** after the workflow lands on `main`, or run `gh workflow run test-backend.yml`. That workflow runs tests only. The production workflow runs the same test command for eligible merges before publishing images.
+
 ## How it is built
 
 Express 4, TypeScript (ESM), Drizzle ORM on Postgres, Socket.IO, Firebase Admin for push, Nodemailer, Puppeteer for PDF reports, Cloudflare R2 for pictures.
@@ -76,7 +96,8 @@ src/
   db/             Drizzle schema and migrations
   templates/      The PDF report's HTML
   views/          Pug email templates
-scripts/          seed-demo.ts
+scripts/          Demo seed and model downloader
+tests/            Unit tests, integration tests and test fixtures
 docs/             api.md, deploy.md
 ```
 
@@ -107,5 +128,5 @@ All money logic lives in `services/balanceService.ts`, and every screen reads fr
 
 - **Branches:** every feature or fix starts from an up-to-date `main` on its own branch (`feat/...`, `fix/...`, `docs/...`) and goes back through a pull request.
 - **Commits:** `type(scope): summary`, at most four files per commit, one change per commit.
-- **Before a PR:** `npx tsc --noEmit` must pass. Test against the Docker database; never point a dev server or a script at production.
+- **Before a PR:** Run `yarn test` from the backend root.
 - **Keep [docs/api.md](docs/api.md) in step** with the routes when you add or change one.
