@@ -16,10 +16,12 @@ COPY scripts/fetch-model.mjs .
 RUN node fetch-model.mjs /model
 
 FROM node:22-slim
+ARG RELEASE_REVISION=local
 RUN apt-get update && apt-get install -y --no-install-recommends \
       chromium fonts-noto-core ca-certificates wget \
     && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production PORT=8000 \
+    RELEASE_REVISION=${RELEASE_REVISION} \
     PUPPETEER_SKIP_DOWNLOAD=true PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
     ONNXRUNTIME_NODE_INSTALL_CUDA=skip
 WORKDIR /app
