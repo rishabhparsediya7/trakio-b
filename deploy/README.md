@@ -6,29 +6,61 @@ Postgres 17, the API, and Caddy for HTTPS. The public address is
 
 | File | What it is |
 | --- | --- |
-| `deploy.sh` | Builds the image on your Mac, uploads it, restarts the stack |
+| `.github/workflows/deploy-production.yml` | Tests and publishes a labeled merge, then deploys it |
+| `ship-release.sh`, `activate-release.sh` | Pull the approved image digests, back up and migrate Postgres, and replace the API |
+| `deploy.sh` | Bootstraps an API on a new server |
 | `Dockerfile` | Server image (runs the source with tsx, Chromium for PDFs) |
 | `Dockerfile.dockerignore` | Build ignore list for that Dockerfile |
 | `compose.yml` | The stack on the server, in `~/trakio` |
 | `Caddyfile` | HTTPS reverse proxy to the API |
 | `cloud-init.sh` | First-boot setup for a new VM (firewall, swap, Docker) |
 
-## Everyday deploy
+## Releasing to production
 
-From the backend folder, with Docker running on your Mac:
+Add the `deploy:production` label to a pull request targeting `main`. You can
+add it before merging or to the merged PR. A direct push to `main` has no
+deploy trigger. GitHub can show skipped runs for PR events that do not qualify.
 
-```bash
-deploy/deploy.sh
-```
+The job tests the exact merge revision with a temporary Postgres and Mailpit,
+then publishes the API and migration images to GHCR. A release includes all
+changes already in that revision of `main`, including earlier unlabeled merges.
+Before it contacts production, the deploy job checks that the PR still has the
+label. Only one production job runs at a time. It skips releases older than the
+recorded production revision.
 
-When the change adds a database migration, run it with `--migrate` instead.
-That also uploads the larger builder image, which holds drizzle-kit:
+### One-time GitHub setup
 
-```bash
-deploy/deploy.sh --migrate
-```
+Create the `deploy:production` label and a GitHub Actions environment named
+`production` in the backend repository. Add these environment settings:
 
-The script ends by checking that the HTTPS address answers.
+| Name | Type | Value |
+| --- | --- | --- |
+| `PRODUCTION_SSH_TARGET` | Variable | SSH destination such as `ubuntu@130.210.66.235` |
+| `PRODUCTION_URL` | Variable | Public HTTPS base URL |
+| `PRODUCTION_BASELINE_REVISION` | Variable | Full backend commit SHA already running, required until the first Actions deploy records a revision |
+| `PRODUCTION_SSH_KEY` | Secret | Dedicated non-interactive deploy key for a VM account that can run Docker and owns `~/trakio` |
+| `PRODUCTION_KNOWN_HOSTS` | Secret | Verified OpenSSH known-hosts entry for the VM, including the host key type and public key |
+
+Install the deploy key's public half on the VM and verify the host key against
+the VM through a trusted channel before saving the known-hosts entry. The
+workflow uses its short-lived GitHub token for GHCR pulls. If the GHCR package
+already exists, give this repository Actions access to it.
+
+### Migration and recovery
+
+The deploy job saves a Postgres dump, its archive listing is checked, and the
+previous API image is tagged before migrations. Drizzle applies pending
+migrations, then Compose starts the API from the pinned digest. The job waits
+for the database-backed readiness endpoint to report the expected revision.
+Backups are saved under `~/trakio/backups/` on the VM.
+
+The server records the release revision before migrating so an interrupted
+deploy cannot be followed by an older commit. Re-run the same eligible PR if a
+deploy fails. An API image rollback does not undo database migrations. Check
+schema compatibility before starting an older image, and treat restoring the
+database as a separate recovery operation. Compose keeps the active image
+digests in `compose.override.yml`. A release replaces the API service. Changes
+to the running Caddy or Postgres service require a separate infrastructure step.
 
 ## On the server
 
@@ -41,7 +73,8 @@ docker compose restart api
 ```
 
 `~/trakio` holds `compose.yml`, `Caddyfile`, `.env`, `serviceAccountKey.json`
-and `uploads/`. The database lives in the `trakio_pgdata` Docker volume.
+and `uploads/`. An Actions release also writes `compose.override.yml` and
+`.release-revision`. The database lives in the `trakio_pgdata` Docker volume.
 
 ## Setting up a new VM
 
