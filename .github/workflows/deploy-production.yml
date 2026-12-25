@@ -28,18 +28,6 @@ jobs:
     env:
       REVISION: ${{ github.event.pull_request.merge_commit_sha }}
     services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: trakio_test
-          POSTGRES_PASSWORD: trakio_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U trakio_test"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 12
       mailpit:
         image: axllent/mailpit:v1.35.1
         ports:
@@ -67,7 +55,6 @@ jobs:
       - name: Type-check and run integration tests
         env:
           DB_USER: trakio_test
-          DB_PASSWORD: trakio_test
           DB_PORT: "5432"
           MAIL_TRANSPORT: smtp
           SMTP_HOST: 127.0.0.1
@@ -88,6 +75,22 @@ jobs:
           }), { mode: 0o600 })
           NODE
           yarn tsc --noEmit
+
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          printf '::add-mask::%s\n' "$POSTGRES_PASSWORD"
+          export POSTGRES_PASSWORD
+          export DB_PASSWORD="$POSTGRES_PASSWORD"
+          postgres=$(docker run --detach --rm \
+            --publish "127.0.0.1:$DB_PORT:5432" --env "POSTGRES_USER=$DB_USER" \
+            --env POSTGRES_PASSWORD postgres:17-alpine)
+          trap 'docker stop "$postgres" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if docker exec "$postgres" pg_isready -h 127.0.0.1 -U "$DB_USER" -q; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$postgres" pg_isready -h 127.0.0.1 -U "$DB_USER"
           node --import tsx --test scripts/*.test.ts
       - name: Publish API and migration images
         id: publish
