@@ -1,6 +1,6 @@
 # Production stack on the server, in ~/trakio next to .env and
-# serviceAccountKey.json. deploy/deploy.sh copies this file there.
-# Images trakio-api:latest and :builder are built on a Mac and loaded by deploy.sh.
+# serviceAccountKey.json. The release job writes image digests to compose.override.yml.
+# The default image names are also used when bootstrapping a new VM.
 
 services:
   db:
@@ -37,6 +37,12 @@ services:
       - {type: bind, source: ./serviceAccountKey.json, target: /app/serviceAccountKey.json, read_only: true, bind: {create_host_path: false}}
       - ./uploads:/app/uploads
     depends_on: {db: {condition: service_healthy}}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
 
   caddy:
     image: caddy:2

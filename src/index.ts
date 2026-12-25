@@ -2,6 +2,8 @@ import cors from "cors"
 import dotenv from "dotenv"
 import express from "express"
 import { createServer } from "http"
+import { sql } from "drizzle-orm"
+import { db } from "./db"
 import socketModule from "./socket" // 👈 this is your socket.ts
 import usersRouter from "./routes/usersRouter"
 import authRouter from "./routes/authRouter"
@@ -60,6 +62,15 @@ app.get("/delete-account", (_req, res) => {
 
 app.get("/", async (req, res) => {
   res.status(200).json({ message: "Welcome to the Master Server" })
+})
+
+app.get("/readyz", async (_req, res) => {
+  try {
+    await db.execute(sql`select 1`)
+    res.json({ status: "ready", revision: process.env.RELEASE_REVISION ?? "local" })
+  } catch {
+    res.status(503).json({ status: "unavailable" })
+  }
 })
 
 // 🔌 Initialize Socket.IO
