@@ -1,0 +1,163 @@
+name: Deploy backend to production
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed, labeled]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: >-
+      github.event.pull_request.merged == true &&
+      contains(github.event.pull_request.labels.*.name, 'deploy:production') &&
+      (github.event.action == 'closed' || github.event.label.name == 'deploy:production')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      api: ${{ steps.publish.outputs.api }}
+      migrate: ${{ steps.publish.outputs.migrate }}
+    env:
+      REVISION: ${{ github.event.pull_request.merge_commit_sha }}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: trakio_test
+          POSTGRES_PASSWORD: trakio_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U trakio_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      mailpit:
+        image: axllent/mailpit:v1.35.1
+        ports:
+          - 1025:1025
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the approved merge from main
+        run: |
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$REVISION" HEAD
+          git checkout --detach "$REVISION"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22.22.0
+      - name: Install dependencies
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: |
+          corepack enable
+          yarn install --frozen-lockfile
+      - name: Type-check and run integration tests
+        env:
+          DB_USER: trakio_test
+          DB_PASSWORD: trakio_test
+          DB_PORT: "5432"
+          MAIL_TRANSPORT: smtp
+          SMTP_HOST: 127.0.0.1
+        run: |
+          # Tests initialize Firebase but use only local notifications.
+          node --input-type=module <<'NODE'
+          import { generateKeyPairSync } from "node:crypto"
+          import { writeFileSync } from "node:fs"
+          const { privateKey } = generateKeyPairSync("rsa", {
+            modulusLength: 2048,
+            privateKeyEncoding: { type: "pkcs8", format: "pem" },
+            publicKeyEncoding: { type: "spki", format: "pem" },
+          })
+          writeFileSync("serviceAccountKey.json", JSON.stringify({
+            project_id: "trakio-ci",
+            client_email: "fixture@trakio-ci.iam.gserviceaccount.com",
+            private_key: privateKey,
+          }), { mode: 0o600 })
+          NODE
+          yarn tsc --noEmit
+          node --import tsx --test scripts/*.test.ts
+      - name: Publish API and migration images
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKER_CONFIG: ${{ runner.temp }}/trakio-ghcr
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          source="https://github.com/$GITHUB_REPOSITORY"
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --file deploy/Dockerfile \
+            --build-arg RELEASE_REVISION="$REVISION" --label "org.opencontainers.image.source=$source" \
+            --tag "$image:api-$REVISION" --metadata-file "$RUNNER_TEMP/api-image.json" --push .
+          docker buildx build --platform linux/amd64 --file deploy/Dockerfile --target builder \
+            --label "org.opencontainers.image.source=$source" \
+            --tag "$image:migrate-$REVISION" --metadata-file "$RUNNER_TEMP/migrate-image.json" --push .
+          for target in api migrate; do
+            digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/$target-image.json")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s=%s@%s\n' "$target" "$image" "$digest" >> "$GITHUB_OUTPUT"
+          done
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: production
+    concurrency:
+      group: backend-production
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: read
+    env:
+      REVISION: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recheck the PR and approved revision
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$REVISION" HEAD
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          if ! jq -e --arg revision "$REVISION" '
+            .merged and .base.ref == "main" and .merge_commit_sha == $revision
+            and any(.labels[]; .name == "deploy:production")
+          ' <<< "$pr" >/dev/null; then
+            echo "The PR no longer qualifies for production deployment."
+            exit 0
+          fi
+          git checkout --detach "$REVISION"
+          echo "approved=true" >> "$GITHUB_OUTPUT"
+      - name: Deploy the published images
+        if: steps.approval.outputs.approved == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_IMAGE: ${{ needs.build.outputs.api }}
+          MIGRATE_IMAGE: ${{ needs.build.outputs.migrate }}
+          PRODUCTION_SSH_TARGET: ${{ vars.PRODUCTION_SSH_TARGET }}
+          PRODUCTION_BASELINE_REVISION: ${{ vars.PRODUCTION_BASELINE_REVISION }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          PRODUCTION_SSH_KEY: ${{ secrets.PRODUCTION_SSH_KEY }}
+          PRODUCTION_KNOWN_HOSTS: ${{ secrets.PRODUCTION_KNOWN_HOSTS }}
+        run: bash deploy/ship-release.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the API image on this Mac and run it on the server.
+# Bootstrap the API on a new VM. Updates to an existing stack go through Actions.
 #
 #   deploy/deploy.sh             ship the API image and restart it
 #   deploy/deploy.sh --migrate   also ship the builder image and run migrations
@@ -32,6 +32,12 @@ case $(remote uname -m) in
   aarch64) PLATFORM=linux/arm64 ;;
   *) echo "Unknown server architecture" >&2; exit 1 ;;
 esac
+
+remote 'if [ -f ~/trakio/.release-revision ] ||
+    [ -n "$(docker ps -aq --filter label=com.docker.compose.project=trakio --filter label=com.docker.compose.service=api)" ]; then
+  echo "The Trakio API already exists. Use the deploy:production PR label to release it." >&2
+  exit 1
+fi'
 
 step "Copying compose.yml and Caddyfile"
 remote 'mkdir -p ~/trakio/uploads'
