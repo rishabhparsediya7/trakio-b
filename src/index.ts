@@ -22,7 +22,7 @@ import { fileURLToPath } from "url"
 dotenv.config()
 
 const app = express()
-const httpServer = createServer(app) // 👈 use this instead of app.listen()
+export const httpServer = createServer(app) // 👈 use this instead of app.listen()
 const PORT = process.env.PORT || 3000
 
 // Middleware

@@ -10,9 +10,12 @@ import { eq, inArray } from "drizzle-orm"
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
-// Load service account key (ESM-compatible)
+// An isolated runner can provide its own service account file.
+const serviceAccountPath =
+  process.env.FIREBASE_SERVICE_ACCOUNT_PATH ??
+  path.join(__dirname, "../serviceAccountKey.json")
 const serviceAccount = JSON.parse(
-  fs.readFileSync(path.join(__dirname, "../serviceAccountKey.json"), "utf-8")
+  fs.readFileSync(serviceAccountPath, "utf-8")
 )
 
 admin.initializeApp({
