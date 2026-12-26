@@ -2,6 +2,7 @@ import { Request, Response } from "express"
 import { db } from "../db"
 import { messages, userKeys, userPassphrases } from "../db/schema"
 import { and, desc, eq, or, sql } from "drizzle-orm"
+import { logError } from "../utils/error"
 
 export const uploadKeys = async (req: Request, res: Response) => {
   const userId = req.userId
@@ -39,7 +40,7 @@ export const uploadKeys = async (req: Request, res: Response) => {
       })
     res.send({ success: true })
   } catch (err) {
-    console.log("🚀 ~ uploadKeys ~ err:", err)
+    logError("Upload keys failed", err)
     res.status(500).json({ error: "Failed to store public key" })
   }
 }
@@ -75,7 +76,7 @@ export const getUserKeys = async (req: Request, res: Response) => {
       iv: result[0].iv,
     })
   } catch (err) {
-    console.log("🚀 ~ getUserKeys ~ err:", err)
+    logError("Get user keys failed", err)
     res.status(500).json({ error: "Error fetching public key" })
   }
 }
@@ -117,7 +118,7 @@ export const getHistory = async (req: Request, res: Response) => {
 
     res.send({ messages: resultMessages, hasMore })
   } catch (err) {
-    console.error("Error fetching history:", err)
+    logError("Error fetching history", err)
     res.status(500).json({ error: "Failed to fetch messages" })
   }
 }
@@ -154,7 +155,7 @@ export const uploadPassphrase = async (req: Request, res: Response) => {
       })
     res.status(200).json({ success: true })
   } catch (err) {
-    console.log("🚀 ~ uploadPassphrase ~ err:", err)
+    logError("Upload passphrase failed", err)
     res.status(500).json({ error: "Failed to store passphrase" })
   }
 }

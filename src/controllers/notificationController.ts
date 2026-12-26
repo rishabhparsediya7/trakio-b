@@ -2,6 +2,7 @@ import { Request, Response } from "express"
 import { db } from "../db"
 import { deviceTokens, notifications } from "../db/schema"
 import { eq, and, desc, count } from "drizzle-orm"
+import { logError } from "../utils/error"
 
 export const registerToken = async (req: Request, res: Response) => {
   const userId = req.userId
@@ -28,7 +29,7 @@ export const registerToken = async (req: Request, res: Response) => {
     console.log(`📱 FCM token registered for user ${userId} (${platform})`)
     res.status(200).json({ success: true })
   } catch (error) {
-    console.error("❌ Error registering FCM token:", error)
+    logError("❌ Error registering FCM token", error)
     res.status(500).json({ error: "Failed to register token" })
   }
 }
@@ -51,7 +52,7 @@ export const unregisterToken = async (req: Request, res: Response) => {
     console.log(`📱 FCM token unregistered for user ${userId}`)
     res.status(200).json({ success: true })
   } catch (error) {
-    console.error("❌ Error unregistering FCM token:", error)
+    logError("❌ Error unregistering FCM token", error)
     res.status(500).json({ error: "Failed to unregister token" })
   }
 }
@@ -82,7 +83,7 @@ export const getNotifications = async (req: Request, res: Response) => {
       unreadCount: Number(unreadCountResult[0].count),
     })
   } catch (error) {
-    console.error("❌ Error fetching notifications:", error)
+    logError("❌ Error fetching notifications", error)
     res.status(500).json({ error: "Failed to fetch notifications" })
   }
 }
@@ -103,7 +104,7 @@ export const markAsRead = async (req: Request, res: Response) => {
 
     res.status(200).json({ success: true })
   } catch (error) {
-    console.error("❌ Error marking notification as read:", error)
+    logError("❌ Error marking notification as read", error)
     res.status(500).json({ error: "Failed to mark notification as read" })
   }
 }
@@ -121,7 +122,7 @@ export const markAllAsRead = async (req: Request, res: Response) => {
 
     res.status(200).json({ success: true })
   } catch (error) {
-    console.error("❌ Error marking all notifications as read:", error)
+    logError("❌ Error marking all notifications as read", error)
     res.status(500).json({ error: "Failed to mark all as read" })
   }
 }
