@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express"
 import { ValidationChain, validationResult } from "express-validator"
+import { logError } from "./error"
 
 /** An error that is safe to show to the person using the app. */
 export class HttpError extends Error {
@@ -30,7 +31,7 @@ export const handle =
           .status(error.status)
           .json({ success: false, message: error.message })
       }
-      console.error(`${req.method} ${req.baseUrl}${req.path} failed:`, error)
+      logError(`${req.method} ${req.baseUrl}${req.path} failed`, error)
       if (!res.headersSent) {
         res.status(500).json({ success: false, message: "Something went wrong" })
       }

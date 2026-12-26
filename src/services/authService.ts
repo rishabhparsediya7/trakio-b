@@ -10,6 +10,7 @@ import {
   signSignupToken,
   verifySignupToken,
 } from "../utils/jwt"
+import { logError } from "../utils/error"
 
 // Short-lived access token (seconds). Default 15 minutes.
 const ACCESS_TOKEN_EXPIRY_SECONDS = parseInt(
@@ -141,7 +142,7 @@ class AuthService {
         }),
       }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ singup ~ error:", error)
+      logError("Auth signup failed", error)
 
       return {
         success: false,
@@ -223,7 +224,7 @@ class AuthService {
         email: email,
       }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ findOrCreate ~ error:", error)
+      logError("Google sign-in failed", error)
 
       return {
         success: false,
@@ -280,7 +281,7 @@ class AuthService {
         userId: user.id,
       }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ login ~ error:", error)
+      logError("Auth login failed", error)
       return {
         success: false,
         message: "Login failed",
@@ -333,7 +334,7 @@ class AuthService {
         otpExpiration: expiresAt,
       }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ sendOTP ~ error:", error)
+      logError("Send OTP failed", error)
       return { success: false, message: "Failed to send OTP" }
     }
   }
@@ -419,7 +420,7 @@ class AuthService {
         userId,
       }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ verifyOTP ~ error:", error)
+      logError("Verify OTP failed", error)
       return { success: false, message: "Failed to verify OTP" }
     }
   }
@@ -434,7 +435,7 @@ class AuthService {
       await sendSignupCode(email)
       return { success: true, message: "Verification code sent" }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ resendSignupCode ~ error:", error)
+      logError("Resend signup code failed", error)
       return { success: false, message: "Failed to send code" }
     }
   }
@@ -474,7 +475,7 @@ class AuthService {
 
       return { success: true, message: "Password updated successfully" }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ updatePassword ~ error:", error)
+      logError("Update password failed", error)
       return { success: false, message: "Failed to update password" }
     }
   }
@@ -529,7 +530,7 @@ class AuthService {
 
       return { success: true, message: "Password reset successfully" }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ resetPassword ~ error:", error)
+      logError("Reset password failed", error)
       return { success: false, message: "Failed to reset password" }
     }
   }
@@ -578,7 +579,7 @@ class AuthService {
       const tokens = await issueTokens(stored.userId)
       return { success: true, ...tokens, userId: stored.userId }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ refreshAccessToken ~ error:", error)
+      logError("Refresh access token failed", error)
       return { success: false, message: "Failed to refresh token" }
     }
   }
@@ -594,7 +595,7 @@ class AuthService {
       }
       return { success: true, message: "Logged out" }
     } catch (error) {
-      console.log("🚀 ~ AuthServices ~ revokeRefreshToken ~ error:", error)
+      logError("Revoke refresh token failed", error)
       return { success: false, message: "Failed to logout" }
     }
   }

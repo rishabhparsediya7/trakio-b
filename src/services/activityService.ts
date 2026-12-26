@@ -5,6 +5,7 @@ import { sendPushNotification } from "../firebaseAdmin"
 import { duringMembership } from "./groupHistory"
 import { visibleDirectEntry } from "./directInvitations"
 import { getPeople } from "./peopleService"
+import { logError } from "../utils/error"
 
 interface Activity {
   userId: string // who did it
@@ -66,7 +67,7 @@ class ActivityService {
         metadata: metadata ? JSON.stringify(metadata) : null,
       })
     } catch (error) {
-      console.error("Activity log failed:", error)
+      logError("Activity log failed", error)
     }
     if (!push) return
     const recipients = new Set(push.to.filter((id) => id !== entry.userId))

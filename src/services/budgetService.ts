@@ -10,6 +10,7 @@ import {
 import { sendPushNotification } from "../firebaseAdmin"
 import { HttpError } from "../utils/http"
 import { formatRupees, toPaise } from "../utils/money"
+import { logError } from "../utils/error"
 import { at, monthStart, now } from "../utils/time"
 import { spending } from "./spending"
 
@@ -213,7 +214,7 @@ class BudgetService {
         }
       }
     } catch (error) {
-      console.error("Budget reminder failed:", error)
+      logError("Budget reminder failed", error)
     }
   }
 

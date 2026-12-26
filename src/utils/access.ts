@@ -1,6 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm"
 import { db } from "../db"
 import { groupMembers, groups } from "../db/schema"
+import { logError } from "./error"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -12,7 +13,7 @@ const check = async (query: () => Promise<boolean>) => {
   try {
     return await query()
   } catch (error) {
-    console.error("Access check failed:", error)
+    logError("Access check failed", error)
     return false
   }
 }

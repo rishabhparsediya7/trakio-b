@@ -4,6 +4,7 @@ import { matchKeywords } from "../category/keywords"
 import { askModel } from "../category/model"
 import { db } from "../db"
 import { category, categoryChoices } from "../db/schema"
+import { logError } from "../utils/error"
 
 /** Saving an expense never waits longer than this for a guess. */
 const PATIENCE = 1500
@@ -68,7 +69,7 @@ class CategoryService {
       )
     } catch (error) {
       // A guess is a nicety; the expense matters more.
-      console.error("Category guess failed:", error)
+      logError("Category guess failed", error)
       return null
     }
   }
@@ -86,7 +87,7 @@ class CategoryService {
           set: { categoryId, updatedAt: sql`now()` },
         })
     } catch (error) {
-      console.error("Couldn't remember a category:", error)
+      logError("Couldn't remember a category", error)
     }
   }
 

@@ -10,6 +10,7 @@ import {lockDirectLedger} from "./services/directInvitations"
 import { isGroupMember, isUuid } from "./utils/access"
 import { HttpError } from "./utils/http"
 import { verifyAccessToken } from "./utils/jwt"
+import { logError } from "./utils/error"
 
 let io: Server
 export const onlineUsers = new Map<string, string>()
@@ -80,7 +81,7 @@ export function initSocket(server: any) {
           )
         }
       } catch (err) {
-        console.error("Failed to auto-join group rooms:", err)
+        logError("Failed to auto-join group rooms", err)
       }
     }
     joinGroups()
@@ -181,7 +182,7 @@ export function initSocket(server: any) {
           }
         } catch (err) {
           reply(false, "Could not send the message")
-          console.error("❌ send-message failed:", (err as Error).message)
+          logError("❌ send-message failed", err)
         }
       }
     )
@@ -225,7 +226,7 @@ export function initSocket(server: any) {
           await GroupChatService.sendText(groupId, senderId, message)
         } catch (err) {
           const known = err instanceof HttpError
-          if (!known) console.error("send-group-message failed:", err)
+          if (!known) logError("send-group-message failed", err)
           socket.emit("group-message-error", {
             groupId,
             message: known ? err.message : "Failed to send message",

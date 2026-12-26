@@ -4,6 +4,7 @@ import { convert } from "html-to-text"
 import { fileURLToPath } from "url"
 import path from "path"
 import { escapeHtml } from "./text"
+import { logError } from "./error"
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -64,7 +65,7 @@ async function sendTemplateEmail({
       html,
     })
   } catch (error) {
-    console.error(`Error sending ${templateName} email:`, error)
+    logError(`Error sending ${templateName} email`, error)
     throw error
   }
 }
