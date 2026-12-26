@@ -12,6 +12,7 @@ import {
   users,
 } from "../db/schema"
 import { sendPushNotification } from "../firebaseAdmin"
+import { logError } from "../utils/error"
 import {
   canViewSplitExpense,
   duringMembership,
@@ -240,7 +241,7 @@ class SplitService {
     this.checkBudgets("added", userId, event.created, input, shares)
     if (groupId)
       this.inviteNewPeople(userId, input.description, ids).catch((error) =>
-        console.error("Invite emails failed:", error)
+        logError("Invite emails failed", error)
       )
     return this.details(event.created.id, userId)
   }
@@ -699,7 +700,7 @@ class SplitService {
         fromName: me,
         amount: formatRupees(owed),
         appUrl: APP_URL(),
-      }).catch((error) => console.error("Reminder email failed:", error))
+      }).catch((error) => logError("Reminder email failed", error))
     }
     return { amount: toRupees(owed) }
   }
@@ -784,7 +785,7 @@ class SplitService {
         })
       }
     } catch (error) {
-      console.error("Budget reminders failed:", error)
+      logError("Budget reminders failed", error)
     }
   }
 

@@ -12,6 +12,7 @@ import {
 } from "./directInvitations"
 import { toRupees } from "../utils/money"
 import { sendFriendInviteEmail } from "../utils/sendMail"
+import { logError } from "../utils/error"
 import { getPositions, sumParts } from "./balanceService"
 import MediaService from "./mediaService"
 import {
@@ -248,7 +249,7 @@ class FriendService {
         email: friend.email,
         inviterName: name,
         appUrl: APP_URL(),
-      }).catch((error) => console.error("Friend invite email failed:", error))
+      }).catch((error) => logError("Friend invite email failed", error))
       return "invited"
     }
     if (relation === "sent") return "sent"

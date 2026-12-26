@@ -12,6 +12,7 @@ import GroupChatService from "./groupChatService"
 import { getName, getPeople, getRelations } from "./peopleService"
 import { lockDirectLedger } from "./directInvitations"
 import { requireCompatibleRoster } from "./relationshipService"
+import { logError } from "../utils/error"
 import {
   lockGroup,
   openDeparture,
@@ -509,12 +510,12 @@ class GroupService {
       await Promise.all(
         recipients.map(({ email }) =>
           sendGroupInviteEmail({ email, inviterName, groupName, appUrl }).catch(
-            (error) => console.error("Group invitation email failed:", error)
+            (error) => logError("Group invitation email failed", error)
           )
         )
       )
     } catch (error) {
-      console.error("Could not look up group invitation recipients:", error)
+      logError("Could not look up group invitation recipients", error)
     }
   }
 

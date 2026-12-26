@@ -18,6 +18,7 @@ import {
 } from "../db/schema"
 import { HttpError } from "../utils/http"
 import { containing } from "../utils/text"
+import { logError } from "../utils/error"
 import MediaService from "./mediaService"
 import { getRelations, knownPeople } from "./peopleService"
 
@@ -137,7 +138,7 @@ class UsersService {
 
     if (user.profilePicture && !/^https?:/i.test(user.profilePicture)) {
       await MediaService.deleteFile(user.profilePicture).catch((error) =>
-        console.error("Couldn't delete profile picture:", error)
+        logError("Couldn't delete profile picture", error)
       )
     }
   }
