@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import test from "node:test"
 import nodemailer, { type SendMailOptions } from "nodemailer"
-import { sendGroupInviteEmail, sendSignupEmail } from "../src/utils/sendMail"
+import { sendGroupInviteEmail, sendSignupEmail } from "../../src/utils/sendMail"
 
 test("development captures mail over SMTP and production uses Gmail", async (t) => {
   const options: unknown[] = []
@@ -18,8 +19,10 @@ test("development captures mail over SMTP and production uses Gmail", async (t) 
   process.env.NODE_ENV = "development"
   delete process.env.MAIL_TRANSPORT
   delete process.env.SMTP_HOST
+  delete process.env.SMTP_PORT
   process.env.TRANSPORT_EMAIL = "sender@example.invalid"
-  process.env.TRANSPORT_PASSWORD = "test-password"
+  const mailPassword = randomUUID()
+  process.env.TRANSPORT_PASSWORD = mailPassword
   await sendSignupEmail({ email: "recipient@example.invalid", otp: "123456" })
   assert.deepEqual(options[0], {
     host: "127.0.0.1",
@@ -41,23 +44,30 @@ test("development captures mail over SMTP and production uses Gmail", async (t) 
   await sendGroupInviteEmail(invite)
   assert.deepEqual(options[1], { host: "mailpit", port: 1025, secure: false })
 
+  process.env.SMTP_PORT = "2525"
+  await sendGroupInviteEmail(invite)
+  assert.deepEqual(options[2], { host: "mailpit", port: 2525, secure: false })
+  process.env.SMTP_PORT = "not-a-port"
+  await assert.rejects(sendGroupInviteEmail(invite), /SMTP_PORT/)
+  delete process.env.SMTP_PORT
+
   delete process.env.MAIL_TRANSPORT
   await sendGroupInviteEmail(invite)
   const gmail = {
     service: "Gmail",
-    auth: { user: "sender@example.invalid", pass: "test-password" },
+    auth: { user: "sender@example.invalid", pass: mailPassword },
   }
-  assert.deepEqual(options[2], gmail)
-  assert.equal(messages[2].from, "Trakio <sender@example.invalid>")
+  assert.deepEqual(options[3], gmail)
+  assert.equal(messages[3].from, "Trakio <sender@example.invalid>")
 
   process.env.MAIL_TRANSPORT = "gmail"
   await sendGroupInviteEmail(invite)
-  assert.deepEqual(options[3], gmail)
+  assert.deepEqual(options[4], gmail)
 
   process.env.MAIL_TRANSPORT = "invalid"
   await assert.rejects(sendGroupInviteEmail(invite), /MAIL_TRANSPORT/)
   delete process.env.TRANSPORT_PASSWORD
   process.env.MAIL_TRANSPORT = "gmail"
   await assert.rejects(sendGroupInviteEmail(invite), /Gmail requires/)
-  assert.equal(options.length, 4)
+  assert.equal(options.length, 5)
 })

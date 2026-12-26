@@ -12,7 +12,7 @@ defaults:
     shell: bash
 
 jobs:
-  build:
+  test:
     if: >-
       github.event.pull_request.merged == true &&
       contains(github.event.pull_request.labels.*.name, 'deploy:production') &&
@@ -21,17 +21,8 @@ jobs:
     timeout-minutes: 35
     permissions:
       contents: read
-      packages: write
-    outputs:
-      api: ${{ steps.publish.outputs.api }}
-      migrate: ${{ steps.publish.outputs.migrate }}
     env:
       REVISION: ${{ github.event.pull_request.merge_commit_sha }}
-    services:
-      mailpit:
-        image: axllent/mailpit:v1.35.1
-        ports:
-          - 1025:1025
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -52,46 +43,44 @@ jobs:
         run: |
           corepack enable
           yarn install --frozen-lockfile
-      - name: Type-check and run integration tests
-        env:
-          DB_USER: trakio_test
-          DB_PORT: "5432"
-          MAIL_TRANSPORT: smtp
-          SMTP_HOST: 127.0.0.1
+      - name: Type-check and run backend tests
         run: |
-          # Tests initialize Firebase but use only local notifications.
-          node --input-type=module <<'NODE'
-          import { generateKeyPairSync } from "node:crypto"
-          import { writeFileSync } from "node:fs"
-          const { privateKey } = generateKeyPairSync("rsa", {
-            modulusLength: 2048,
-            privateKeyEncoding: { type: "pkcs8", format: "pem" },
-            publicKeyEncoding: { type: "spki", format: "pem" },
-          })
-          writeFileSync("serviceAccountKey.json", JSON.stringify({
-            project_id: "trakio-ci",
-            client_email: "fixture@trakio-ci.iam.gserviceaccount.com",
-            private_key: privateKey,
-          }), { mode: 0o600 })
-          NODE
-          yarn tsc --noEmit
+          if [[ -f tests/run-integration.sh ]]; then
+            yarn test
+          else
+            # Older merges can still receive their deployment label after this change.
+            yarn tsc --noEmit
+            test_runner="$RUNNER_TEMP/trakio-test-runner"
+            mkdir -p "$test_runner"
+            for file in compose.yml run-integration.sh; do
+              git show "$GITHUB_WORKFLOW_SHA:tests/$file" > "$test_runner/$file"
+            done
+            bash "$test_runner/run-integration.sh" --legacy
+          fi
 
-          POSTGRES_PASSWORD=$(openssl rand -hex 24)
-          printf '::add-mask::%s\n' "$POSTGRES_PASSWORD"
-          export POSTGRES_PASSWORD
-          export DB_PASSWORD="$POSTGRES_PASSWORD"
-          postgres=$(docker run --detach --rm \
-            --publish "127.0.0.1:$DB_PORT:5432" --env "POSTGRES_USER=$DB_USER" \
-            --env POSTGRES_PASSWORD postgres:17-alpine)
-          trap 'docker stop "$postgres" >/dev/null' EXIT
-          for attempt in {1..30}; do
-            if docker exec "$postgres" pg_isready -h 127.0.0.1 -U "$DB_USER" -q; then
-              break
-            fi
-            sleep 1
-          done
-          docker exec "$postgres" pg_isready -h 127.0.0.1 -U "$DB_USER"
-          node --import tsx --test scripts/*.test.ts
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      api: ${{ steps.publish.outputs.api }}
+      migrate: ${{ steps.publish.outputs.migrate }}
+    env:
+      REVISION: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the tested merge from main
+        run: |
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$REVISION" HEAD
+          git checkout --detach "$REVISION"
       - name: Publish API and migration images
         id: publish
         env:

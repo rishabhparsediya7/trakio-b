@@ -31,7 +31,7 @@ export async function testDatabase(t: TestContext) {
     JWT_SECRET: randomUUID(),
     CATEGORY_MODEL: "off",
   })
-  const { db, schema } = await import("../src/db")
+  const { db, schema } = await import("../../src/db")
   cleanup.push(() => db.$client.end())
   await migrate(db, { migrationsFolder: "src/db/migrations" })
   return { db, schema, cleanup }

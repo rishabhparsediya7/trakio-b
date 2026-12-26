@@ -3,13 +3,13 @@ import { EventEmitter, once } from "node:events"
 import { createServer } from "node:http"
 import test from "node:test"
 import nodemailer, { type SendMailOptions } from "nodemailer"
-import { testDatabase } from "./testDatabase"
+import { testDatabase } from "../helpers/testDatabase"
 
 test("group emails are sent only for newly added placeholders", async (t) => {
   const { db, schema, cleanup } = await testDatabase(t)
-  const { initSocket, getIO } = await import("../src/socket")
-  const { default: groups } = await import("../src/services/groupService")
-  const { default: people } = await import("../src/services/usersService")
+  const { initSocket, getIO } = await import("../../src/socket")
+  const { default: groups } = await import("../../src/services/groupService")
+  const { default: people } = await import("../../src/services/usersService")
   initSocket(createServer())
   cleanup.push(() => getIO().close())
 

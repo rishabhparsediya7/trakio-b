@@ -2,15 +2,15 @@ import assert from "node:assert/strict"
 import { once } from "node:events"
 import test from "node:test"
 import express from "express"
-import { testDatabase } from "./testDatabase"
+import { testDatabase } from "../helpers/testDatabase"
 
 test("monthly summary, pages, categories and reports share one period", async (t) => {
   process.env.APP_TIMEZONE = "Asia/Kolkata"
   const { db, schema, cleanup } = await testDatabase(t)
-  const { signAccessToken } = await import("../src/utils/jwt")
-  const { default: service } = await import("../src/services/expenseService")
+  const { signAccessToken } = await import("../../src/utils/jwt")
+  const { default: service } = await import("../../src/services/expenseService")
   const app = express()
-  app.use("/expense", (await import("../src/routes/expenseRouter")).default)
+  app.use("/expense", (await import("../../src/routes/expenseRouter")).default)
   const server = app.listen(0, "127.0.0.1")
   await once(server, "listening")
   cleanup.push(async () => {

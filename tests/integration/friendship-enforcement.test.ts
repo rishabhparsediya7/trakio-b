@@ -6,15 +6,15 @@ import { promisify } from "node:util"
 import { eq } from "drizzle-orm"
 import { once } from "node:events"
 import express from "express"
-import { testDatabase } from "./testDatabase"
+import { testDatabase } from "../helpers/testDatabase"
 
 test("direct friendship rules, provisional invitations and independent consent", async (t) => {
   const { db, schema, cleanup } = await testDatabase(t)
-  const { initSocket, getIO } = await import("../src/socket")
-  const { signAccessToken, signSignupToken } = await import("../src/utils/jwt")
+  const { initSocket, getIO } = await import("../../src/socket")
+  const { signAccessToken, signSignupToken } = await import("../../src/utils/jwt")
   const app = express()
   app.use(express.json())
-  app.use("/friends", (await import("../src/routes/friendRouter")).default)
+  app.use("/friends", (await import("../../src/routes/friendRouter")).default)
   const server = createServer(app)
   initSocket(server)
   server.listen(0, "127.0.0.1")
@@ -43,16 +43,16 @@ test("direct friendship rules, provisional invitations and independent consent",
     return data.data
   }
   cleanup.push(() => getIO().close())
-  const { default: splits } = await import("../src/services/splitService")
-  const { default: friends } = await import("../src/services/friendService")
-  const { default: groups } = await import("../src/services/groupService")
-  const { default: money } = await import("../src/services/expenseService")
-  const { default: activity } = await import("../src/services/activityService")
-  const { getHistory } = await import("../src/services/expenseHistoryService")
+  const { default: splits } = await import("../../src/services/splitService")
+  const { default: friends } = await import("../../src/services/friendService")
+  const { default: groups } = await import("../../src/services/groupService")
+  const { default: money } = await import("../../src/services/expenseService")
+  const { default: activity } = await import("../../src/services/activityService")
+  const { getHistory } = await import("../../src/services/expenseHistoryService")
   const { getPositions, sumParts } = await import(
-    "../src/services/balanceService"
+    "../../src/services/balanceService"
   )
-  const { default: auth } = await import("../src/services/authService")
+  const { default: auth } = await import("../../src/services/authService")
   const [a, b, c, d, e] = (
     await db
       .insert(schema.users)

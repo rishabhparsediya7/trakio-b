@@ -14,9 +14,13 @@ async function sendEmail(mail: nodemailer.SendMailOptions) {
     (process.env.NODE_ENV === "production" ? "gmail" : "smtp")
 
   if (mode === "smtp") {
+    const port = Number(process.env.SMTP_PORT || 1025)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error("SMTP_PORT must be an integer between 1 and 65535")
+    }
     const transporter = nodemailer.createTransport({
       host: process.env.SMTP_HOST || "127.0.0.1",
-      port: 1025,
+      port,
       secure: false,
     })
     return transporter.sendMail({ ...mail, from: "Trakio <mail@trakio.test>" })

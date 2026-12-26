@@ -4,15 +4,15 @@ import { createServer } from "node:http"
 import { once } from "node:events"
 import express from "express"
 import { eq } from "drizzle-orm"
-import { testDatabase } from "./testDatabase"
+import { testDatabase } from "../helpers/testDatabase"
 
 test("settled and group-free relationships, blocks, historical corrections and races", async (t) => {
   const { db, schema, cleanup } = await testDatabase(t)
-  const { initSocket, getIO } = await import("../src/socket")
-  const { signAccessToken } = await import("../src/utils/jwt")
+  const { initSocket, getIO } = await import("../../src/socket")
+  const { signAccessToken } = await import("../../src/utils/jwt")
   const app = express()
   app.use(express.json())
-  app.use("/friends", (await import("../src/routes/friendRouter")).default)
+  app.use("/friends", (await import("../../src/routes/friendRouter")).default)
   const server = createServer(app)
   initSocket(server)
   server.listen(0, "127.0.0.1")
@@ -101,15 +101,15 @@ test("settled and group-free relationships, blocks, historical corrections and r
       })
     }
   }
-  const { default: friends } = await import("../src/services/friendService")
-  const { default: groups } = await import("../src/services/groupService")
-  const { default: splits } = await import("../src/services/splitService")
-  const { default: people } = await import("../src/services/usersService")
-  const { getRelations } = await import("../src/services/peopleService")
-  const { getHistory } = await import("../src/services/expenseHistoryService")
-  const { default: activity } = await import("../src/services/activityService")
+  const { default: friends } = await import("../../src/services/friendService")
+  const { default: groups } = await import("../../src/services/groupService")
+  const { default: splits } = await import("../../src/services/splitService")
+  const { default: people } = await import("../../src/services/usersService")
+  const { getRelations } = await import("../../src/services/peopleService")
+  const { getHistory } = await import("../../src/services/expenseHistoryService")
+  const { default: activity } = await import("../../src/services/activityService")
   const { getPositions, sumParts } = await import(
-    "../src/services/balanceService"
+    "../../src/services/balanceService"
   )
   const [a, b, c, d, e, f] = (
     await db
@@ -381,7 +381,7 @@ test("settled and group-free relationships, blocks, historical corrections and r
     .insert(schema.friends)
     .values({ userId: a, friendId: placeholder.id, status: "pending" })
   await splits.create(a, null, bill(a, [a, placeholder.id]))
-  const { default: auth } = await import("../src/services/authService")
+  const { default: auth } = await import("../../src/services/authService")
   assert.equal(
     (await auth.findOrCreate(placeholder.email, "Invitee", "Test", "")).success,
     true

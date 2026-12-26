@@ -217,10 +217,10 @@ The first regression check needs a genuine pre-migration expense, if one exists.
 
 ## 7. Automated checks
 
-Run the backend suites from the `backend` directory. They use disposable databases on the local Docker PostgreSQL instance with the configured credentials, so the checks do not alter your app's data.
+Run the backend suites from the `backend` directory. The integration runner starts disposable PostgreSQL and Mailpit containers with their own ports and data.
 
 ```sh
-node --import tsx --test scripts/friendship-enforcement.test.ts scripts/expense-history.test.ts scripts/group-history.test.ts scripts/monthly-spending.test.ts
+yarn test
 ```
 
 Run the app tests from the `trakio` directory.
@@ -228,7 +228,5 @@ Run the app tests from the `trakio` directory.
 ```sh
 yarn jest --runInBand --watchman=false
 ```
-
-Expected results at the time of writing are four passing backend integration suites and nineteen passing app tests.
 
 For any manual failure, note the account, the expense or group name, the amount before and after the action, the screen where the difference appears and the error message or screenshot. That will make it possible to reproduce and isolate the issue.

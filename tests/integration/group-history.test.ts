@@ -1,6 +1,6 @@
-// Run from backend with node --import tsx --test scripts/group-history.test.ts.
+// Run from the backend root with yarn test:integration.
 // Uses the local Docker credentials, never an existing app database.
-import { testDatabase } from "./testDatabase"
+import { testDatabase } from "../helpers/testDatabase"
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { once } from "node:events"
@@ -9,15 +9,15 @@ import express from "express"
 
 test("leave, read history, hide for me, rejoin and leave the last group", async (t) => {
   const { db, schema, cleanup } = await testDatabase(t)
-  const { initSocket, getIO } = await import("../src/socket")
-  const { signAccessToken } = await import("../src/utils/jwt")
-  const { default: money } = await import("../src/services/expenseService")
-  const { default: chat } = await import("../src/services/groupChatService")
+  const { initSocket, getIO } = await import("../../src/socket")
+  const { signAccessToken } = await import("../../src/utils/jwt")
+  const { default: money } = await import("../../src/services/expenseService")
+  const { default: chat } = await import("../../src/services/groupChatService")
   const app = express()
   app.use(express.json())
-  app.use("/group", (await import("../src/routes/groupRouter")).default)
-  app.use("/split", (await import("../src/routes/splitRouter")).default)
-  app.use("/activity", (await import("../src/routes/activityRouter")).default)
+  app.use("/group", (await import("../../src/routes/groupRouter")).default)
+  app.use("/split", (await import("../../src/routes/splitRouter")).default)
+  app.use("/activity", (await import("../../src/routes/activityRouter")).default)
   const server = createServer(app)
   initSocket(server)
   server.listen(0, "127.0.0.1")

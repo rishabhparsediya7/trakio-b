@@ -4,15 +4,15 @@ import { once } from "node:events"
 import express from "express"
 import { sql } from "drizzle-orm"
 import { createServer } from "node:http"
-import { testDatabase } from "./testDatabase"
+import { testDatabase } from "../helpers/testDatabase"
 
 test("shared expense history, visibility boundaries and edit conflicts", async (t) => {
   const { db, schema, cleanup } = await testDatabase(t)
-  const { initSocket, getIO } = await import("../src/socket")
-  const { signAccessToken } = await import("../src/utils/jwt")
+  const { initSocket, getIO } = await import("../../src/socket")
+  const { signAccessToken } = await import("../../src/utils/jwt")
   const app = express()
   app.use(express.json())
-  app.use("/api/split", (await import("../src/routes/splitRouter")).default)
+  app.use("/api/split", (await import("../../src/routes/splitRouter")).default)
   const server = createServer(app)
   initSocket(server)
   server.listen(0, "127.0.0.1")
@@ -42,12 +42,12 @@ test("shared expense history, visibility boundaries and edit conflicts", async (
     return result.data
   }
   cleanup.push(() => getIO().close())
-  const { default: splits } = await import("../src/services/splitService")
-  const { default: groups } = await import("../src/services/groupService")
-  const { default: activity } = await import("../src/services/activityService")
-  const { default: money } = await import("../src/services/expenseService")
+  const { default: splits } = await import("../../src/services/splitService")
+  const { default: groups } = await import("../../src/services/groupService")
+  const { default: activity } = await import("../../src/services/activityService")
+  const { default: money } = await import("../../src/services/expenseService")
   const { getHistory, notifications } = await import(
-    "../src/services/expenseHistoryService"
+    "../../src/services/expenseHistoryService"
   )
   const [a, b, c, d] = (
     await db
@@ -253,7 +253,7 @@ test("shared expense history, visibility boundaries and edit conflicts", async (
     (await getHistory(removedLater.id, b)).expense.description,
     "Hidden dinner"
   )
-  const { default: chat } = await import("../src/services/groupChatService")
+  const { default: chat } = await import("../../src/services/groupChatService")
   assert.doesNotMatch(
     JSON.stringify(await chat.getMessages(group.id, c, 25, 0)),
     /Hidden dinner/
