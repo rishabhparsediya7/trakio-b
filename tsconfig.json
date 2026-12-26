@@ -5,8 +5,7 @@
     "rootDir": "./src",
     "outDir": "./dist",
     "strict": true,
-    "moduleResolution": "Node",
-    "esModuleInterop": true,
+    "moduleResolution": "Bundler",
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true
   },
