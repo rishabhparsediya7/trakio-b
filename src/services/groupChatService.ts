@@ -6,6 +6,7 @@ import { getIO, isViewing } from "../socket"
 import { HttpError } from "../utils/http"
 import { duringMembership, lockGroup } from "./groupHistory"
 import { getPeople } from "./peopleService"
+import { errorMessage, logError } from "../utils/error"
 
 type Message = typeof groupMessages.$inferSelect
 
@@ -59,9 +60,16 @@ class GroupChatService {
       )
     }
     await this.post(groupId, senderId, message, "text")
-    this.notifyAway(groupId, senderId, message).catch((error) =>
-      console.error("Group chat push failed:", error)
-    )
+    this.notifyAway(groupId, senderId, message).catch((error) => {
+      const detail = errorMessage(error)
+      if (detail.includes("Cannot use a pool after calling end")) {
+        console.warn(
+          "📱 Group chat push skipped: database pool was already closed during shutdown"
+        )
+        return
+      }
+      logError("❌ Group chat push failed", error)
+    })
   }
 
   /** Pushes a message to members who don't have this group's chat open. */
@@ -106,7 +114,7 @@ class GroupChatService {
     try {
       await this.post(groupId, senderId, message, messageType, metadata)
     } catch (error) {
-      console.error("Group note failed:", error)
+      logError("Group note failed", error)
     }
   }
 

@@ -5,6 +5,7 @@ import fs from "fs"
 import { db } from "./db"
 import { deviceTokens, notifications } from "./db/schema"
 import { eq, inArray } from "drizzle-orm"
+import { errorMessage, logError } from "./utils/error"
 
 // ESM-compatible __dirname
 const __filename = fileURLToPath(import.meta.url)
@@ -114,7 +115,14 @@ export async function sendPushNotification(
       }
     }
   } catch (error) {
-    console.error("❌ Error sending push notification:", error)
+    const message = errorMessage(error)
+    if (message.includes("Cannot use a pool after calling end")) {
+      console.warn(
+        `📱 Push skipped for ${userId}: database pool was already closed during shutdown`
+      )
+      return
+    }
+    logError(`❌ Push notification failed for ${userId}`, error)
   }
 }
 
