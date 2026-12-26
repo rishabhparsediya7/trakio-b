@@ -2,6 +2,7 @@ import fs from "fs"
 import path from "path"
 import { fileURLToPath } from "url"
 import { CategoryName, EXAMPLES } from "./examples"
+import { logError } from "../utils/error"
 
 /**
  * A small sentence model (bge-small-en-v1.5, 34 MB, MIT licence) that runs
@@ -120,7 +121,7 @@ const load = async () => {
     console.log("Category model is ready")
     return { embed, examples }
   } catch (error) {
-    console.error("Category model failed to load:", error)
+    logError("Category model failed to load", error)
     return null
   }
 }
