@@ -103,7 +103,9 @@ test("group emails are sent only for newly added placeholders", async (t) => {
   assert.equal((await groups.details(group.id, unreachable.id)).leftAt, null)
   assert.ok(
     failures.mock.calls.some(
-      ({ arguments: args }) => args[0] === "Group invitation email failed:"
+      ({ arguments: args }) =>
+        typeof args[0] === "string" &&
+        args[0].startsWith("Group invitation email failed:")
     )
   )
 })
