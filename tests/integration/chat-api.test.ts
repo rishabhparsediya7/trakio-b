@@ -44,6 +44,10 @@ test("chat keeps backups private and restricts paged history to its participants
     publicKey: keys.publicKey,
   })
   const recovery = { version: 2, nonce: "nonce", ciphertext: "ciphertext" }
+  await peer.request("POST", "/chat/recovery-backup", 200, {
+    publicKey: "C".repeat(44),
+    backup: recovery,
+  })
   await newcomer.request("POST", "/chat/recovery-backup", 200, {
     publicKey: "B".repeat(44),
     backup: recovery,
