@@ -455,6 +455,7 @@ export const userKeys = pgTable(
     userId: uuid().primaryKey().notNull(),
     publicKey: text().notNull(),
     encryptedPrivateKey: text().notNull(),
+    recoveryBackup: jsonb("recovery_backup"),
     createdAt: timestamp({ mode: "string" }).defaultNow(),
     updatedAt: timestamp({ mode: "string" }).defaultNow(),
   },
