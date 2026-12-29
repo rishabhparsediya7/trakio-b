@@ -103,7 +103,7 @@ docs/             api.md, deploy.md
 
 - **Answers** from routes built on the shared helper are `{ success: true, data }` or `{ success: false, message }` with a 4xx status. Older routes (auth, chat keys) still have their own shapes.
 - **Auth:** email and password with OTP verification, Google sign-in, short-lived access tokens with refresh tokens, and password reset by OTP. The socket connects with the access token in `auth.token`.
-- **Socket events:** `send-message` / `receive-message` for 1:1 chat, `join-group` / `leave-group` and `send-group-message` / `receive-group-message` for groups. Messages are end-to-end encrypted on the phones; the server stores ciphertext and nonces only. Users upload a public key to `/api/chat/upload-key`. Someone who has never signed in has no key, and `/api/chat/get-user-keys/:id` answers 404 for them.
+- **Socket events:** `send-message` / `receive-message` for 1:1 chat, `join-group` / `leave-group` and `send-group-message` / `receive-group-message` for groups. One-to-one messages are encrypted on phones; the server stores ciphertext, nonces, metadata and encrypted key backups. New backups require a user-held recovery key; legacy backups remain server-recoverable until migrated. Users upload a public key to `/api/chat/upload-key`. Someone who has never signed in has no key, and `/api/chat/get-user-keys/:id` answers 404 for them.
 - **Dates:** Drizzle returns timestamps as Postgres text, which Android can't parse, so a JSON replacer in `index.ts` turns them into ISO strings in every response.
 
 ## The balance engine
