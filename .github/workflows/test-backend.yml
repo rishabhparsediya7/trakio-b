@@ -1,7 +1,13 @@
 name: Test backend
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      coverage_base:
+        description: Base commit for changed-code coverage (defaults to main)
+        required: false
 
 permissions:
   contents: read
@@ -13,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -30,3 +37,7 @@ jobs:
       - name: Show file coverage
         if: always()
         run: npx c8 report --reporter=text --reporter=json
+      - name: Require full coverage of changed code
+        env:
+          COVERAGE_BASE: ${{ inputs.coverage_base || github.event.pull_request.base.sha || 'origin/main' }}
+        run: node scripts/check-changed-coverage.mjs
