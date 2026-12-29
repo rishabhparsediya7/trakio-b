@@ -1,26 +1,28 @@
 import { Request, Response } from "express"
-import { db } from "../db"
-import { messages, userKeys, userPassphrases } from "../db/schema"
+import { db } from "../../db"
+import { messages, userKeys, userPassphrases } from "../../db/schema"
 import { and, desc, eq, or, sql } from "drizzle-orm"
-import { logError } from "../utils/error"
+import { logError } from "../../utils/error"
 
 export const uploadKeys = async (req: Request, res: Response) => {
   const userId = req.userId
   const { publicKey, privateKey, force } = req.body
   try {
-    // Check if keys already exist
-    if (!force) {
-      const existing = await db
-        .select()
-        .from(userKeys)
-        .where(eq(userKeys.userId, userId))
-        .limit(1)
-
-      if (existing.length > 0) {
-        return res
-          .status(400)
-          .json({ error: "Keys already exist. Use force=true to overwrite." })
-      }
+    const [existing] = await db
+      .select()
+      .from(userKeys)
+      .where(eq(userKeys.userId, userId))
+      .limit(1)
+    if (existing?.recoveryBackup)
+      return res.status(409).json({ error: "Chat recovery backup is active" })
+    if (existing && force && existing.publicKey !== publicKey)
+      return res
+        .status(409)
+        .json({ error: "Chat key rotation requires a new protocol" })
+    if (existing && !force) {
+      return res
+        .status(400)
+        .json({ error: "Keys already exist. Use force=true to overwrite." })
     }
 
     await db
@@ -54,6 +56,7 @@ export const getUserKeys = async (req: Request, res: Response) => {
         encryptedPrivateKey: userKeys.encryptedPrivateKey,
         cipherText: userPassphrases.cipherText,
         iv: userPassphrases.iv,
+        recoveryBackup: userKeys.recoveryBackup,
       })
       .from(userKeys)
       .leftJoin(userPassphrases, eq(userKeys.userId, userPassphrases.userId))
@@ -74,6 +77,7 @@ export const getUserKeys = async (req: Request, res: Response) => {
       encryptedPrivateKey: result[0].encryptedPrivateKey,
       cipherText: result[0].cipherText,
       iv: result[0].iv,
+      recoveryBackup: result[0].recoveryBackup,
     })
   } catch (err) {
     logError("Get user keys failed", err)
@@ -127,6 +131,12 @@ export const uploadPassphrase = async (req: Request, res: Response) => {
   const userId = req.userId
   const { cipherText, iv, force } = req.body
   try {
+    const [key] = await db
+      .select({ recoveryBackup: userKeys.recoveryBackup })
+      .from(userKeys)
+      .where(eq(userKeys.userId, userId))
+    if (key?.recoveryBackup)
+      return res.status(409).json({ error: "Chat recovery backup is active" })
     // Check if passphrase already exists
     if (!force) {
       const existing = await db
