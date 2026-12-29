@@ -28,7 +28,7 @@ test("chat recovery rejects malformed backups and handles storage failures", asy
     })
   }
 
-  const failedQuery = t.mock.method(db.$client, "query", () => {
+  const failedTransaction = t.mock.method(db, "transaction", async () => {
     throw new Error("Database unavailable")
   })
   try {
@@ -36,7 +36,7 @@ test("chat recovery rejects malformed backups and handles storage failures", asy
       error: "Could not save recovery backup",
     })
   } finally {
-    failedQuery.mock.restore()
+    failedTransaction.mock.restore()
   }
   assert.deepEqual(
     await owner.request("GET", "/chat/get-user-keys/" + owner.id, 404),
