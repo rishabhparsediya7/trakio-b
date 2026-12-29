@@ -12,6 +12,9 @@ test("chat recovery rejects malformed backups and handles storage failures", asy
     publicKey: "A".repeat(44),
     backup: { version: 2, nonce: "nonce", ciphertext: "ciphertext" },
   }
+  assert.deepEqual(await owner.request("POST", path, 400), {
+    error: "Invalid recovery backup",
+  })
   const invalid = [
     {},
     { ...valid, publicKey: 3 },
