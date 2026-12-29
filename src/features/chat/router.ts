@@ -4,8 +4,9 @@ import {
   getUserKeys,
   uploadKeys,
   uploadPassphrase,
-} from "../controllers/chatController"
-import authenticateJWT from "../middlewares/authenticate"
+} from "./controller"
+import { saveRecoveryBackup } from "./recovery"
+import authenticateJWT from "../../middlewares/authenticate"
 
 const router = Router()
 
@@ -15,6 +16,7 @@ router.use(authenticateJWT)
 router.post("/upload-key", uploadKeys)
 router.post("/upload-passphrase", uploadPassphrase)
 router.get("/get-user-keys/:userId", getUserKeys)
+router.post("/recovery-backup", saveRecoveryBackup)
 router.get("/history", getHistory)
 
 export default router

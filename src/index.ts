@@ -9,7 +9,7 @@ import usersRouter from "./routes/usersRouter"
 import authRouter from "./routes/authRouter"
 import groupRouter from "./routes/groupRouter"
 import expenseRouter from "./routes/expenseRouter"
-import chatRouter from "./routes/chatRouter"
+import chatRouter from "./features/chat/router"
 import splitRouter from "./routes/splitRouter"
 import friendRouter from "./routes/friendRouter"
 import activityRouter from "./routes/activityRouter"
@@ -67,7 +67,10 @@ app.get("/", async (req, res) => {
 app.get("/readyz", async (_req, res) => {
   try {
     await db.execute(sql`select 1`)
-    res.json({ status: "ready", revision: process.env.RELEASE_REVISION ?? "local" })
+    res.json({
+      status: "ready",
+      revision: process.env.RELEASE_REVISION ?? "local",
+    })
   } catch {
     res.status(503).json({ status: "unavailable" })
   }
