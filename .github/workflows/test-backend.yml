@@ -27,3 +27,5 @@ jobs:
         run: npx puppeteer browsers install chrome
       - name: Type-check, test and measure coverage
         run: yarn test:coverage
+      - name: Show file coverage
+        run: npx c8 report --reporter=text --reporter=json
