@@ -1,0 +1,1 @@
+ALTER TABLE "userKeys" ADD COLUMN "recovery_backup" jsonb;
