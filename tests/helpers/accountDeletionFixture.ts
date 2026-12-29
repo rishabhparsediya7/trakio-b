@@ -78,6 +78,12 @@ export async function accountDeletionFixture(t: TestContext) {
     cipherText: "fixture-ciphertext",
     iv: "fixture-iv",
   })
+  await db.insert(schema.userKeys).values({
+    userId: ownerId,
+    publicKey: "public-key",
+    encryptedPrivateKey: "private-backup",
+    recoveryBackup: { version: 2, nonce: "nonce", ciphertext: "ciphertext" },
+  })
   await db.insert(schema.otpTransactions).values({
     email: owner.email,
     otp: "000000",
@@ -220,6 +226,13 @@ export async function accountDeletionFixture(t: TestContext) {
       assert.equal(account.isPremium, false)
 
       await assertPersonalRecords(0)
+      const [chatKey] = await db
+        .select()
+        .from(schema.userKeys)
+        .where(eq(schema.userKeys.userId, ownerId))
+      assert.equal(chatKey.publicKey, "public-key")
+      assert.equal(chatKey.encryptedPrivateKey, "")
+      assert.equal(chatKey.recoveryBackup, null)
       assert.equal(
         await db.$count(
           schema.otpTransactions,

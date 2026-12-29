@@ -4,17 +4,18 @@ import { testRouteApi } from "../helpers/testRouteApi"
 
 test("chat keeps backups private and restricts paged history to its participants", async (t) => {
   const { db, schema, createUser } = await testRouteApi(t, async (app) => {
-    app.use("/chat", (await import("../../src/routes/chatRouter")).default)
+    app.use("/chat", (await import("../../src/features/chat/router")).default)
   })
   const owner = await createUser("Neha")
   const peer = await createUser("Rahul")
   const outsider = await createUser("Rishabh")
+  const newcomer = await createUser("Anika")
   const path = "/chat/get-user-keys/" + owner.id
   assert.deepEqual(await peer.request("GET", path, 404), {
     error: "Key not found",
   })
   const keys = {
-    publicKey: "public-fixture",
+    publicKey: "A".repeat(44),
     privateKey: "encrypted-key-fixture",
   }
   const backup = { cipherText: "cipher-fixture", iv: "iv-fixture" }
@@ -24,7 +25,7 @@ test("chat keeps backups private and restricts paged history to its participants
   await owner.request("POST", "/chat/upload-passphrase", 400, backup)
   await owner.request("POST", "/chat/upload-key", 200, {
     ...keys,
-    publicKey: "replacement-public",
+    privateKey: "replacement-private",
     force: true,
   })
   await owner.request("POST", "/chat/upload-passphrase", 200, {
@@ -33,14 +34,47 @@ test("chat keeps backups private and restricts paged history to its participants
     force: true,
   })
   assert.deepEqual(await owner.request("GET", path, 200), {
-    publicKey: "replacement-public",
-    encryptedPrivateKey: keys.privateKey,
+    publicKey: keys.publicKey,
+    encryptedPrivateKey: "replacement-private",
     cipherText: backup.cipherText,
     iv: "replacement-iv",
+    recoveryBackup: null,
   })
   assert.deepEqual(await peer.request("GET", path, 200), {
-    publicKey: "replacement-public",
+    publicKey: keys.publicKey,
   })
+  const recovery = { version: 2, nonce: "nonce", ciphertext: "ciphertext" }
+  await newcomer.request("POST", "/chat/recovery-backup", 200, {
+    publicKey: "B".repeat(44),
+    backup: recovery,
+  })
+  assert.deepEqual(
+    await newcomer.request("GET", "/chat/get-user-keys/" + newcomer.id, 200),
+    {
+      publicKey: "B".repeat(44),
+      encryptedPrivateKey: "",
+      cipherText: null,
+      iv: null,
+      recoveryBackup: recovery,
+    }
+  )
+  await peer.request("POST", "/chat/recovery-backup", 409, {
+    publicKey: keys.publicKey,
+    backup: recovery,
+  })
+  await owner.request("POST", "/chat/recovery-backup", 200, {
+    publicKey: keys.publicKey,
+    backup: recovery,
+  })
+  assert.deepEqual(await owner.request("GET", path, 200), {
+    publicKey: keys.publicKey,
+    encryptedPrivateKey: "replacement-private",
+    cipherText: null,
+    iv: null,
+    recoveryBackup: recovery,
+  })
+  await owner.request("POST", "/chat/upload-passphrase", 409, backup)
+  await owner.request("POST", "/chat/upload-key", 409, { ...keys, force: true })
 
   await db.insert(schema.messages).values([
     {

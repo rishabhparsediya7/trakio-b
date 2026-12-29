@@ -13,6 +13,7 @@ import {
   refreshTokens,
   userBalances,
   userFinancialSummary,
+  userKeys,
   userPassphrases,
   users,
 } from "../db/schema"
@@ -123,6 +124,10 @@ class UsersService {
         .delete(userFinancialSummary)
         .where(eq(userFinancialSummary.userId, userId))
       await tx.delete(userPassphrases).where(eq(userPassphrases.userId, userId))
+      await tx
+        .update(userKeys)
+        .set({ encryptedPrivateKey: "", recoveryBackup: null })
+        .where(eq(userKeys.userId, userId))
       await tx
         .delete(userBalances)
         .where(
