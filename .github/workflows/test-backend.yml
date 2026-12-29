@@ -25,5 +25,5 @@ jobs:
           yarn install --frozen-lockfile
       - name: Install browser for PDF integration test
         run: npx puppeteer browsers install chrome
-      - name: Type-check and run backend tests
-        run: yarn test
+      - name: Type-check, test and measure coverage
+        run: yarn test:coverage
