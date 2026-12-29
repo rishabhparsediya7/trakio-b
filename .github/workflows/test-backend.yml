@@ -28,4 +28,5 @@ jobs:
       - name: Type-check, test and measure coverage
         run: yarn test:coverage
       - name: Show file coverage
+        if: always()
         run: npx c8 report --reporter=text --reporter=json
