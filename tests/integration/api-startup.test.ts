@@ -30,6 +30,17 @@ test("the real API serves readiness, routes and normalized timestamps", async (t
     status: "ready",
     revision: "test-revision",
   })
+  delete process.env.RELEASE_REVISION
+  try {
+    const localReady = await fetch(base + "/readyz")
+    assert.equal(localReady.status, 200)
+    assert.deepEqual(await localReady.json(), {
+      status: "ready",
+      revision: "local",
+    })
+  } finally {
+    process.env.RELEASE_REVISION = "test-revision"
+  }
   const deletionPage = await fetch(base + "/delete-account")
   assert.equal(deletionPage.status, 200)
   assert.match(await deletionPage.text(), /delete.*account/i)
