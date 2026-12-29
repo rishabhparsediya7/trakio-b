@@ -22,6 +22,11 @@ test("chat keeps backups private and restricts paged history to its participants
   await owner.request("POST", "/chat/upload-key", 200, keys)
   await owner.request("POST", "/chat/upload-passphrase", 200, backup)
   await owner.request("POST", "/chat/upload-key", 400, keys)
+  await owner.request("POST", "/chat/upload-key", 409, {
+    ...keys,
+    publicKey: "D".repeat(44),
+    force: true,
+  })
   await owner.request("POST", "/chat/upload-passphrase", 400, backup)
   await owner.request("POST", "/chat/upload-key", 200, {
     ...keys,
