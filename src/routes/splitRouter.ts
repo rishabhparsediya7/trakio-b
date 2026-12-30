@@ -11,12 +11,21 @@ import {
   updateSplit,
 } from "../controllers/splitController"
 import authenticateJWT from "../middlewares/authenticate"
+import multer from "multer"
+import { uploadSplitReceipt } from "../controllers/splitReceiptController"
 
 const splitRouter = express.Router()
 
 splitRouter.use(authenticateJWT)
 
 splitRouter.post("/create", createSplit)
+splitRouter.post(
+  "/:id/receipt",
+  multer({ dest: "uploads/", limits: { fileSize: 10 * 1024 * 1024 } }).single(
+    "file"
+  ),
+  uploadSplitReceipt
+)
 splitRouter.get("/details/:id", getSplit)
 splitRouter.get("/:id/history", splitHistory)
 splitRouter.put("/:id", updateSplit)

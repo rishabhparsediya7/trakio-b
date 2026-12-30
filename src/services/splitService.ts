@@ -37,6 +37,7 @@ import ActivityService from "./activityService"
 import { Executor, getPositions, Part, sumParts } from "./balanceService"
 import BudgetService from "./budgetService"
 import CategoryService from "./categoryService"
+import MediaService from "./mediaService"
 import GroupChatService from "./groupChatService"
 import { getName, getPeople } from "./peopleService"
 
@@ -395,6 +396,12 @@ class SplitService {
       createdAt: expense.createdAt,
       updatedAt: expense.updatedAt,
       canEdit: canChange(expense, userId),
+      receipt: expense.receiptKey
+        ? {
+            url: await MediaService.getPresignedUrl(expense.receiptKey),
+            type: expense.receiptType,
+          }
+        : null,
       version: canChange(expense, userId) ? expense.version || 1 : historyCount,
       provisionalContacts: expense.provisionalContacts,
       historyCount,
