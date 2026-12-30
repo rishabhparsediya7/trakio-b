@@ -214,6 +214,11 @@ test("realtime chat gates access and delivers direct and group messages to membe
       const send = (socket: Socket, data: object) =>
         socket.timeout(3000).emitWithAck("send-voice", data)
       assert.equal((await send(outsider, voice)).ok, false)
+      assert.equal((await send(sender, { ...voice, audio: null })).ok, false)
+      assert.equal(
+        (await send(sender, { ...voice, message: "x".repeat(1025) })).ok,
+        false
+      )
       assert.equal(
         (await send(sender, { ...voice, audio: "invalid" })).ok,
         false
@@ -243,6 +248,7 @@ test("realtime chat gates access and delivers direct and group messages to membe
       assert.equal(saved.message, voice.message)
       assert.ok(!("voiceKey" in saved) && !("audio" in saved))
       const path = "/chat/voice-notes/" + ack.id
+      await a.request("GET", "/chat/voice-notes/0", 400)
       for (const user of [a, b]) {
         const link = await user.request<{ data: { url: string } }>(
           "GET",
