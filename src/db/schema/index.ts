@@ -226,6 +226,7 @@ export const messages = pgTable(
     receiverId: uuid("receiver_id"),
     message: text().notNull(),
     nonce: text().notNull(),
+    voiceKey: text("voice_key"),
     sentAt: timestamp("sent_at", { mode: "string" }).defaultNow(),
   },
   (table) => [
