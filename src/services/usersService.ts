@@ -155,6 +155,23 @@ class UsersService {
       .where(eq(users.id, userId))
   }
 
+  async removeProfilePicture(userId: string) {
+    const [user] = await db
+      .select({ photo: users.profilePicture })
+      .from(users)
+      .where(eq(users.id, userId))
+    if (!user) return
+    await db
+      .update(users)
+      .set({ profilePicture: null })
+      .where(eq(users.id, userId))
+    if (user.photo && !/^https?:/i.test(user.photo)) {
+      await MediaService.deleteFile(user.photo).catch((error) =>
+        logError("Could not delete profile photo", error)
+      )
+    }
+  }
+
   /**
    * People you know are found by any part of their name or email. Anyone else
    * only by their full email or phone number, so strangers can't be browsed.
