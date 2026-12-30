@@ -130,3 +130,24 @@ All money logic lives in `services/balanceService.ts`, and every screen reads fr
 - **Commits:** `type(scope): summary`, at most four files per commit, one change per commit.
 - **Before a PR:** Run `yarn test` from the backend root.
 - **Keep [docs/api.md](docs/api.md) in step** with the routes when you add or change one.
+
+### Chat recovery PIN
+
+The private chat key is encrypted on the device using an OPAQUE export key. The
+server stores the encrypted backup and OPAQUE registration record. PINs and
+chat private keys are not sent to the server. Recovery attempts are counted in
+PostgreSQL across server instances. After ten attempts without a successful
+recovery, a device holding the chat key must change the PIN.
+
+Before enabling this feature, apply the database migration and configure
+`CHAT_OPAQUE_SERVER_SETUP` as a persistent secret on every backend instance.
+Generate it once with `npx @serenity-kit/opaque@0.8.4 create-server-setup` and
+store the result in the deployment secret manager. Back it up securely.
+Changing or losing it invalidates existing PIN recovery records. A trusted
+device with the chat key can set a new PIN.
+
+This uses a software OPAQUE server. Compromise of both its setup secret and
+the database can enable offline PIN guessing. A six-digit PIN has limited
+entropy. An independently protected hardware-backed recovery service would
+be needed for stronger protection against full server compromise. Review
+this threat model before production deployment.
