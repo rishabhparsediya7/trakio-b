@@ -5,11 +5,18 @@ import {
   uploadKeys,
   uploadPassphrase,
 } from "./controller"
-import {pinRegistration, authorizePinChange, savePinRecovery, startPinRecovery, finishPinRecovery} from "./pinRecovery"
-import {getConversations} from "./conversations"
+import {
+  pinRegistration,
+  authorizePinChange,
+  savePinRecovery,
+  startPinRecovery,
+  finishPinRecovery,
+} from "./pinRecovery"
+import { getConversations } from "./conversations"
 import { saveRecoveryBackup } from "./recovery"
 import authenticateJWT from "../../middlewares/authenticate"
 import { voiceNoteLink } from "./voiceNote"
+import { getDirectPin, putDirectPin, deleteDirectPin } from "./directPin"
 
 const router = Router()
 
@@ -27,6 +34,9 @@ router.post("/pin/start", startPinRecovery)
 router.post("/pin/finish", finishPinRecovery)
 router.get("/history", getHistory)
 router.get("/voice-notes/:id", voiceNoteLink)
+router.get("/direct/:friendId/pin", getDirectPin)
+router.put("/direct/:friendId/pin", putDirectPin)
+router.delete("/direct/:friendId/pin", deleteDirectPin)
 router.get("/conversations", getConversations)
 
 export default router
