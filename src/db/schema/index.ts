@@ -456,6 +456,8 @@ export const userKeys = pgTable(
     publicKey: text().notNull(),
     encryptedPrivateKey: text().notNull(),
     recoveryBackup: jsonb("recovery_backup"),
+    pinAttempts: integer("pin_attempts").default(0).notNull(),
+    pinWindowStart: timestamp("pin_window_start", {mode: "string", withTimezone: true}),
     createdAt: timestamp({ mode: "string" }).defaultNow(),
     updatedAt: timestamp({ mode: "string" }).defaultNow(),
   },
