@@ -6,6 +6,7 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { r2Client, R2_BUCKET_NAME } from "../config/r2"
 import fs from "fs"
+import { logError } from "../utils/error"
 
 /** Default presigned URL expiry: 1 hour */
 const DEFAULT_EXPIRY = 3600
@@ -20,8 +21,16 @@ class MediaService {
     filePath: string,
     contentType: string = "image/jpeg"
   ): Promise<string> {
-    const fileBuffer = fs.readFileSync(filePath)
+    await this.uploadBytes(
+      key,
+      await fs.promises.readFile(filePath),
+      contentType
+    )
+    fs.unlinkSync(filePath)
+    return key
+  }
 
+  async uploadBytes(key: string, fileBuffer: Buffer, contentType: string) {
     await r2Client.send(
       new PutObjectCommand({
         Bucket: R2_BUCKET_NAME,
@@ -30,11 +39,13 @@ class MediaService {
         ContentType: contentType,
       })
     )
+  }
 
-    // Clean up the temp file after upload
-    fs.unlinkSync(filePath)
-
-    return key
+  // A cleanup failure must not turn an already committed change into a retry.
+  async discard(key: string) {
+    await this.deleteFile(key).catch((error) =>
+      logError("Could not remove unused media " + key, error)
+    )
   }
 
   /**

@@ -24,7 +24,9 @@ function nextEvent<T = unknown>(client: Socket, event: string): Promise<T> {
 test("realtime chat gates access and delivers direct and group messages to members", async (t) => {
   const { db, schema, server, cleanup, createUser } = await testRouteApi(
     t,
-    async () => {}
+    async (app) => {
+      app.use("/chat", (await import("../../src/features/chat/router")).default)
+    }
   )
   const { initSocket, getIO, isViewing } = await import("../../src/socket")
   const { signAccessToken } = await import("../../src/utils/jwt")
@@ -190,5 +192,91 @@ test("realtime chat gates access and delivers direct and group messages to membe
       )
     ),
     1
+  )
+
+  await t.test(
+    "voice delivery keeps audio out of history and restricts playback links",
+    async () => {
+      const { default: media } = await import("../../src/services/mediaService")
+      const uploads = t.mock.method(media, "uploadBytes", async () => {})
+      const remove = t.mock.method(media, "deleteFile", async () => {})
+      const sign = t.mock.method(
+        media,
+        "getPresignedUrl",
+        async () => "https://example.invalid/audio"
+      )
+      const bytes = Buffer.alloc(128, 7)
+      const voice = {
+        ...payload,
+        message: "encrypted metadata",
+        audio: bytes.toString("base64"),
+      }
+      const send = (socket: Socket, data: object) =>
+        socket.timeout(3000).emitWithAck("send-voice", data)
+      assert.equal((await send(outsider, voice)).ok, false)
+      assert.equal(
+        (await send(sender, { ...voice, audio: "invalid" })).ok,
+        false
+      )
+      assert.equal(uploads.mock.callCount(), 0)
+      const delivered = nextEvent(receiver, "receive-message")
+      const ack = await send(sender, voice)
+      assert.equal(ack.ok, true)
+      assert.ok(Number.isInteger(ack.id))
+      assert.deepEqual(await delivered, {
+        id: ack.id,
+        senderId: a.id,
+        message: voice.message,
+        nonce: voice.nonce,
+        senderPublicKey: "public-fixture",
+      })
+      const [key, body, type] = uploads.mock.calls[0].arguments
+      assert.ok(
+        key?.startsWith("voice-notes/" + [a.id, b.id].sort().join("_") + "/")
+      )
+      assert.deepEqual(body, bytes)
+      assert.equal(type, "application/octet-stream")
+      const history = await b.request<{
+        messages: { id: number; message: string }[]
+      }>("GET", "/chat/history?withUser=" + a.id, 200)
+      const saved = history.messages.find((m) => m.id === ack.id)!
+      assert.equal(saved.message, voice.message)
+      assert.ok(!("voiceKey" in saved) && !("audio" in saved))
+      const path = "/chat/voice-notes/" + ack.id
+      for (const user of [a, b]) {
+        const link = await user.request<{ data: { url: string } }>(
+          "GET",
+          path,
+          200
+        )
+        assert.equal(link.data.url, "https://example.invalid/audio")
+        assert.deepEqual(sign.mock.calls.at(-1)?.arguments, [key, 120])
+      }
+      await stranger.request("GET", path, 404)
+      await a.request("GET", "/chat/voice-notes/" + history.messages[0].id, 404)
+      // A missing sender key rolls back the message after the upload.
+      assert.equal(
+        (await send(receiver, { ...voice, receiverId: a.id })).ok,
+        false
+      )
+      assert.deepEqual(remove.mock.calls[0].arguments, [
+        uploads.mock.calls[1].arguments[0],
+      ])
+      const { HttpError } = await import("../../src/utils/http")
+      uploads.mock.mockImplementationOnce(async () => {
+        throw new HttpError(503, "Upload failed")
+      })
+      assert.equal((await send(sender, voice)).ok, false)
+      assert.deepEqual(remove.mock.calls[1].arguments, [
+        uploads.mock.calls[2].arguments[0],
+      ])
+      assert.equal(await db.$count(schema.messages), history.messages.length)
+      await db
+        .insert(schema.userBlocks)
+        .values({ blockerId: b.id, blockedId: a.id })
+      await a.request("GET", path, 404)
+      await b.request("GET", path, 404)
+      assert.equal(sign.mock.callCount(), 2)
+    }
   )
 })

@@ -1,12 +1,15 @@
 // socket.ts
 import { Server, Socket } from "socket.io"
 import { db } from "./db"
-import { userKeys, messages, users, groupMembers } from "./db/schema"
+import { users, groupMembers } from "./db/schema"
 import { eq } from "drizzle-orm"
 import { sendPushNotification } from "./firebaseAdmin"
 import GroupChatService from "./services/groupChatService"
 import { getRelations } from "./services/peopleService"
-import {lockDirectLedger} from "./services/directInvitations"
+import {
+  saveDirectMessage,
+  type DirectMessage,
+} from "./features/chat/directMessage"
 import { isGroupMember, isUuid } from "./utils/access"
 import { HttpError } from "./utils/http"
 import { verifyAccessToken } from "./utils/jwt"
@@ -24,12 +27,6 @@ export function isViewing(userId: string, chat: string) {
   const socketId = onlineUsers.get(userId)
   if (!socketId || !io) return false
   return io.sockets.sockets.get(socketId)?.data.viewing === chat
-}
-
-interface MessagePayload {
-  receiverId: string
-  message: string
-  nonce: string
 }
 
 export function initSocket(server: any) {
@@ -94,51 +91,40 @@ export function initSocket(server: any) {
           : null
     })
 
-    socket.on(
-      "send-message",
+    const sendDirect =
+      (voice: boolean) =>
       async (
-        payload: MessagePayload,
-        ack?: (result: { ok: boolean; message?: string }) => void
+        payload: DirectMessage,
+        ack?: (result: { ok: boolean; message?: string; id?: number }) => void
       ) => {
         let replied = false
-        const reply = (ok: boolean, message?: string) => {
+        const reply = (ok: boolean, message?: string, id?: number) => {
           if (!replied && typeof ack === "function") {
             replied = true
-            ack({ ok, message })
+            ack({ ok, message, id })
           }
         }
         const senderId = userId
         const { receiverId, message, nonce } = payload ?? {}
-        if (!isUuid(receiverId) || !message || !nonce) {
+        if (
+          !isUuid(receiverId) ||
+          typeof message !== "string" ||
+          !message ||
+          typeof nonce !== "string" ||
+          !nonce
+        ) {
           reply(false, "Invalid message")
           return
         }
         console.log(`📨 Encrypted message from ${senderId} to ${receiverId}`)
 
         try {
-          const senderPublicKey = await db.transaction(async (tx) => {
-            await lockDirectLedger(tx)
-            if (
-              (await getRelations(senderId, tx)).get(
-                receiverId.toLowerCase()
-              ) !== "friend"
-            )
-              return null
-            const [key] = await tx
-              .select({ publicKey: userKeys.publicKey })
-              .from(userKeys)
-              .where(eq(userKeys.userId, senderId))
-            if (!key) return null
-            await tx
-              .insert(messages)
-              .values({ senderId, receiverId, message, nonce })
-            return key.publicKey
-          })
-          if (!senderPublicKey) {
-            reply(false, "Direct messaging is unavailable")
-            return
-          }
-          reply(true)
+          const { senderPublicKey, id } = await saveDirectMessage(
+            senderId,
+            payload,
+            voice
+          )
+          reply(true, undefined, voice ? id : undefined)
           if (
             (await getRelations(senderId)).get(receiverId.toLowerCase()) !==
             "friend"
@@ -152,6 +138,7 @@ export function initSocket(server: any) {
               message,
               nonce,
               senderPublicKey,
+              ...(voice ? { id } : {}),
             })
           }
           // Push unless the receiver is looking at this chat. Being in the
@@ -181,11 +168,13 @@ export function initSocket(server: any) {
             )
           }
         } catch (err) {
+          if (err instanceof HttpError) return reply(false, err.message)
           reply(false, "Could not send the message")
           logError("❌ send-message failed", err)
         }
       }
-    )
+    socket.on("send-message", sendDirect(false))
+    socket.on("send-voice", sendDirect(true))
 
     socket.on("disconnect", () => {
       for (const [userId, sId] of onlineUsers.entries()) {
