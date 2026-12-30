@@ -33,6 +33,11 @@ export const uploadProfilePic = handle(async (req) => {
   return { url }
 })
 
+export const removeProfilePic = handle(async (req) => {
+  await UsersService.removeProfilePicture(req.userId)
+  return { removed: true }
+})
+
 export const searchUsers = [
   ...validate([
     query("q")

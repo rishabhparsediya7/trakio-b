@@ -7,6 +7,7 @@ import {
   searchUsers,
   updateProfile,
   uploadProfilePic,
+  removeProfilePic,
 } from "../controllers/usersController"
 import authenticateJWT from "../middlewares/authenticate"
 
@@ -24,6 +25,7 @@ userRouter.post(
   upload.single("image") as unknown as RequestHandler,
   uploadProfilePic
 )
+userRouter.delete("/profile-photo", removeProfilePic)
 userRouter.get("/search", searchUsers)
 userRouter.post("/resolve-contact", resolveContact)
 
