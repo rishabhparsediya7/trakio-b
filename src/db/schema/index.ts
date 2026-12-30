@@ -227,6 +227,7 @@ export const messages = pgTable(
     message: text().notNull(),
     nonce: text().notNull(),
     voiceKey: text("voice_key"),
+    replyToId: integer("reply_to_id"),
     sentAt: timestamp("sent_at", { mode: "string" }).defaultNow(),
   },
   (table) => [
@@ -240,7 +241,34 @@ export const messages = pgTable(
       foreignColumns: [users.id],
       name: "messages_sender_id_fkey",
     }),
+    foreignKey({
+      columns: [table.replyToId],
+      foreignColumns: [table.id],
+      name: "messages_reply_to_id_fkey",
+    }),
   ]
+)
+
+export const directChatPins = pgTable(
+  "direct_chat_pins",
+  {
+    firstUserId: uuid("first_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    secondUserId: uuid("second_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    messageId: integer("message_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    pinnedBy: uuid("pinned_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    pinnedAt: timestamp("pinned_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.firstUserId, table.secondUserId] })]
 )
 
 export const friends = pgTable(
