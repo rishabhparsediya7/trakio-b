@@ -114,16 +114,72 @@ test("realtime chat gates access and delivers direct and group messages to membe
     }
   )
   const direct = nextEvent(receiver, "receive-message")
-  assert.equal(
-    (await sender.timeout(3000).emitWithAck("send-message", payload)).ok,
-    true
-  )
+  const directAck = await sender
+    .timeout(3000)
+    .emitWithAck("send-message", payload)
+  assert.equal(directAck.ok, true)
+  assert.ok(Number.isInteger(directAck.id))
   assert.deepEqual(await direct, {
+    id: directAck.id,
     senderId: a.id,
     message: payload.message,
     nonce: payload.nonce,
     senderPublicKey: "public-fixture",
+    replyToId: null,
+    replyTo: null,
   })
+
+  const response = nextEvent(receiver, "receive-message")
+  const replyAck = await sender
+    .timeout(3000)
+    .emitWithAck("send-message", { ...payload, replyToId: directAck.id })
+  assert.equal(replyAck.ok, true)
+  assert.equal(
+    ((await response) as { replyToId: number; replyTo: { message: string } })
+      .replyToId,
+    directAck.id
+  )
+  const historyWithReply = await b.request<{
+    messages: {
+      id: number
+      replyToId: number | null
+      replyTo: { message: string } | null
+    }[]
+  }>("GET", "/chat/history?withUser=" + a.id, 200)
+  const replyInHistory = historyWithReply.messages.find(
+    (m) => m.id === replyAck.id
+  )
+  assert.equal(replyInHistory?.replyToId, directAck.id)
+  assert.equal(replyInHistory?.replyTo?.message, payload.message)
+  assert.deepEqual(
+    await outsider
+      .timeout(3000)
+      .emitWithAck("send-message", { ...payload, replyToId: directAck.id }),
+    { ok: false, message: "Direct messaging is unavailable" }
+  )
+  const pinPath = "/chat/direct/" + b.id + "/pin"
+  const bPinPath = "/chat/direct/" + a.id + "/pin"
+  await stranger.request("PUT", "/chat/direct/" + b.id + "/pin", 403, {
+    messageId: directAck.id,
+  })
+  await a.request("PUT", pinPath, 200, { messageId: directAck.id })
+  await b.request("PUT", bPinPath, 200, { messageId: replyAck.id })
+  const pinned = await a.request<{
+    data: { messageId: number; target: { message: string } }
+  }>("GET", pinPath, 200)
+  assert.equal(pinned.data.messageId, replyAck.id)
+  assert.equal(pinned.data.target.message, payload.message)
+  await Promise.all([
+    a.request("PUT", pinPath, 200, { messageId: directAck.id }),
+    b.request("PUT", bPinPath, 200, { messageId: replyAck.id }),
+  ])
+  assert.equal(await db.$count(schema.directChatPins), 1)
+  await a.request("PUT", pinPath, 404, { messageId: 999999 })
+  await b.request("DELETE", bPinPath, 200)
+  assert.equal(
+    (await a.request<{ data: null }>("GET", pinPath, 200)).data,
+    null
+  )
 
   // A second inbound event on the same socket confirms that the server has
   // already processed the preceding viewing update.
@@ -234,6 +290,8 @@ test("realtime chat gates access and delivers direct and group messages to membe
         message: voice.message,
         nonce: voice.nonce,
         senderPublicKey: "public-fixture",
+        replyToId: null,
+        replyTo: null,
       })
       const [key, body, type] = uploads.mock.calls[0].arguments
       assert.ok(

@@ -1,7 +1,7 @@
 import { Request, Response } from "express"
 import { db } from "../../db"
 import { messages, userKeys, userPassphrases } from "../../db/schema"
-import { and, desc, eq, or, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm"
 import { logError } from "../../utils/error"
 
 export const uploadKeys = async (req: Request, res: Response) => {
@@ -77,9 +77,10 @@ export const getUserKeys = async (req: Request, res: Response) => {
       encryptedPrivateKey: result[0].encryptedPrivateKey,
       cipherText: result[0].cipherText,
       iv: result[0].iv,
-      recoveryBackup: (result[0].recoveryBackup as any)?.version === 3
-        ? {version: 3}
-        : result[0].recoveryBackup,
+      recoveryBackup:
+        (result[0].recoveryBackup as any)?.version === 3
+          ? { version: 3 }
+          : result[0].recoveryBackup,
     })
   } catch (err) {
     logError("Get user keys failed", err)
@@ -118,6 +119,7 @@ export const getHistory = async (req: Request, res: Response) => {
         receiverId: messages.receiverId,
         message: messages.message,
         nonce: messages.nonce,
+        replyToId: messages.replyToId,
         sentAt: messages.sentAt,
       })
       .from(messages)
@@ -129,7 +131,52 @@ export const getHistory = async (req: Request, res: Response) => {
     const hasMore = msgs.length > messageLimit
     const resultMessages = msgs.slice(0, messageLimit).reverse() // Reverse to get chronological order
 
-    res.send({ messages: resultMessages, hasMore })
+    const replyIds = [
+      ...new Set(
+        resultMessages.flatMap((m) => (m.replyToId ? [m.replyToId] : []))
+      ),
+    ]
+    const targets = replyIds.length
+      ? await db
+          .select({
+            id: messages.id,
+            senderId: messages.senderId,
+            message: messages.message,
+            nonce: messages.nonce,
+            sentAt: messages.sentAt,
+            voiceKey: messages.voiceKey,
+          })
+          .from(messages)
+          .where(
+            and(
+              inArray(messages.id, replyIds),
+              or(
+                and(
+                  eq(messages.senderId, userId),
+                  eq(messages.receiverId, withUser as string)
+                ),
+                and(
+                  eq(messages.senderId, withUser as string),
+                  eq(messages.receiverId, userId)
+                )
+              )
+            )
+          )
+      : []
+    const byId = new Map(
+      targets.map(({ voiceKey, ...target }) => [
+        target.id,
+        { ...target, isVoice: !!voiceKey },
+      ])
+    )
+
+    res.send({
+      messages: resultMessages.map((m) => ({
+        ...m,
+        replyTo: m.replyToId ? (byId.get(m.replyToId) ?? null) : null,
+      })),
+      hasMore,
+    })
   } catch (err) {
     logError("Error fetching history", err)
     res.status(500).json({ error: "Failed to fetch messages" })
