@@ -14,6 +14,7 @@ test("profile edit, upload, signed reads and deletion use the account's own medi
   })
   const { r2Client } = await import("../../src/config/r2")
   const { default: media } = await import("../../src/services/mediaService")
+  const { default: users } = await import("../../src/services/usersService")
   const sent = t.mock.method(r2Client, "send", async () => ({}))
   const user = await createUser("Neha")
   const photo = "/users/upload-profile-pic"
@@ -25,17 +26,20 @@ test("profile edit, upload, signed reads and deletion use the account's own medi
     phoneNumber: "+910000000001",
   })
 
-  const file = new FormData()
-  file.append(
-    "image",
-    new Blob(["fixture image"], { type: "image/png" }),
-    "avatar.png"
-  )
+  function file() {
+    const form = new FormData()
+    form.append(
+      "image",
+      new Blob(["fixture image"], { type: "image/png" }),
+      "avatar.png"
+    )
+    return form
+  }
   const result = await user.request<{ data: { url: string } }>(
     "POST",
     photo,
     200,
-    file
+    file()
   )
   const url = new URL(result.data.url)
   const key = "users/" + user.id + "/profile"
@@ -66,8 +70,30 @@ test("profile edit, upload, signed reads and deletion use the account's own medi
   } finally {
     signing.mock.restore()
   }
+  await user.request("DELETE", "/users/profile-photo", 200)
+  const removedPhoto = sent.mock.calls[1].arguments[0]
+  assert.ok(removedPhoto instanceof DeleteObjectCommand)
+  assert.equal(removedPhoto.input.Key, key)
+  assert.equal(
+    (await user.request<Profile>("GET", "/users/me", 200)).data.profilePicture,
+    null
+  )
+  await user.request("DELETE", "/users/profile-photo", 200)
+  await users.removeProfilePicture(randomUUID())
+  await user.request("POST", photo, 200, file())
+  const failedDelete = t.mock.method(media, "deleteFile", async () => {
+    throw new Error("Storage cleanup unavailable")
+  })
+  await user.request("DELETE", "/users/profile-photo", 200)
+  assert.deepEqual(failedDelete.mock.calls[0].arguments, [key])
+  assert.equal(
+    (await user.request<Profile>("GET", "/users/me", 200)).data.profilePicture,
+    null
+  )
+  failedDelete.mock.restore()
+  await user.request("POST", photo, 200, file())
   await user.request("DELETE", "/users/me", 200)
-  const removed = sent.mock.calls[1].arguments[0]
+  const removed = sent.mock.calls.at(-1)!.arguments[0]
   assert.ok(removed instanceof DeleteObjectCommand)
   assert.equal(removed.input.Key, key)
 })

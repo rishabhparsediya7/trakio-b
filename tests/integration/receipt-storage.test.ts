@@ -38,6 +38,14 @@ test("split receipts are discarded only after replacement or successful deletion
     )
     return form
   }
+  await a.request("POST", path, 400)
+  const wrongType = new FormData()
+  wrongType.append(
+    "file",
+    new Blob(["fixture"], { type: "text/plain" }),
+    "receipt.txt"
+  )
+  await a.request("POST", path, 400, wrongType)
   await b.request("POST", path, 403, file())
   assert.equal(upload.mock.callCount(), 0)
   await a.request("POST", path, 200, file())
@@ -58,6 +66,9 @@ test("split receipts are discarded only after replacement or successful deletion
   const { HttpError } = await import("../../src/utils/http")
   upload.mock.mockImplementationOnce(async () => {
     throw new HttpError(503, "Upload timed out")
+  })
+  remove.mock.mockImplementationOnce(async () => {
+    throw new Error("Storage cleanup unavailable")
   })
   await a.request("POST", path, 503, file())
   assert.deepEqual(remove.mock.calls[1].arguments, [
