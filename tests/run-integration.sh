@@ -74,4 +74,4 @@ mailpit_address=$("${compose[@]}" port mailpit 8025)
 export DB_PORT="${postgres_address##*:}" SMTP_PORT="${smtp_address##*:}"
 export MAILPIT_URL="http://$mailpit_address"
 
-node --import tsx --test "${test_files[@]}"
+node --import tsx --import ./tests/helpers/route-console-to-stderr.mjs --test "${test_files[@]}"
