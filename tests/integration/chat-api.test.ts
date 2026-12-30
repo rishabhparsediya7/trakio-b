@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { eq } from "drizzle-orm"
 import { testRouteApi } from "../helpers/testRouteApi"
 
 test("chat keeps backups private and restricts paged history to its participants", async (t) => {
@@ -140,6 +141,56 @@ test("chat keeps backups private and restricts paged history to its participants
   )
   await owner.request("GET", "/chat/history", 400)
 
+  await db.insert(schema.friends).values({
+    userId: owner.id,
+    friendId: newcomer.id,
+    status: "accepted",
+  })
+  const conversations = await owner.request<{
+    conversations: { friendId: string; lastMessage: string | null }[]
+  }>("GET", "/chat/conversations", 200)
+  assert.deepEqual(
+    new Set(conversations.conversations.map((c) => c.friendId)),
+    new Set([peer.id, outsider.id, newcomer.id])
+  )
+  assert.equal(
+    conversations.conversations.find((c) => c.friendId === peer.id)
+      ?.lastMessage,
+    "third"
+  )
+  assert.equal(
+    conversations.conversations.find((c) => c.friendId === newcomer.id)
+      ?.lastMessage,
+    null
+  )
+  await db
+    .update(schema.userKeys)
+    .set({
+      recoveryBackup: {
+        version: 3,
+        nonce: "nonce",
+        ciphertext: "cipher",
+        registrationRecord: "secret",
+      },
+    })
+    .where(eq(schema.userKeys.userId, newcomer.id))
+  const ownKey = await newcomer.request<{ recoveryBackup: unknown }>(
+    "GET",
+    "/chat/get-user-keys/" + newcomer.id,
+    200
+  )
+  assert.deepEqual(ownKey.recoveryBackup, { version: 3 })
+  await db
+    .update(schema.users)
+    .set({ isPlaceholder: true })
+    .where(eq(schema.users.id, newcomer.id))
+  const withoutPlaceholder = await owner.request<{
+    conversations: { friendId: string }[]
+  }>("GET", "/chat/conversations", 200)
+  assert.ok(
+    !withoutPlaceholder.conversations.some((c) => c.friendId === newcomer.id)
+  )
+
   const failedQuery = t.mock.method(db.$client, "query", () => {
     throw new Error("Database unavailable")
   })
@@ -149,6 +200,9 @@ test("chat keeps backups private and restricts paged history to its participants
     })
     assert.deepEqual(await peer.request("GET", history, 500), {
       error: "Failed to fetch messages",
+    })
+    assert.deepEqual(await owner.request("GET", "/chat/conversations", 500), {
+      error: "Could not load chats",
     })
     assert.deepEqual(
       await owner.request("POST", "/chat/upload-key", 500, keys),
