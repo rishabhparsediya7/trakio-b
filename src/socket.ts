@@ -18,6 +18,16 @@ import { logError } from "./utils/error"
 let io: Server
 export const onlineUsers = new Map<string, string>()
 
+export function emitDirectPin(
+  a: string,
+  b: string,
+  pin: { messageId: number; pinnedAt: string } | null
+) {
+  if (!io) return
+  io.to(`user:${a}`).emit("direct-pin-changed", { friendId: b, pin })
+  io.to(`user:${b}`).emit("direct-pin-changed", { friendId: a, pin })
+}
+
 /**
  * True when the user has the given chat open right now ("friend:<id>" or
  * "group:<id>"). The app reports this, so a message to someone who is in the
@@ -119,12 +129,12 @@ export function initSocket(server: any) {
         console.log(`📨 Encrypted message from ${senderId} to ${receiverId}`)
 
         try {
-          const { senderPublicKey, id } = await saveDirectMessage(
+          const { senderPublicKey, id, replyTo } = await saveDirectMessage(
             senderId,
             payload,
             voice
           )
-          reply(true, undefined, voice ? id : undefined)
+          reply(true, undefined, id)
           if (
             (await getRelations(senderId)).get(receiverId.toLowerCase()) !==
             "friend"
@@ -138,7 +148,9 @@ export function initSocket(server: any) {
               message,
               nonce,
               senderPublicKey,
-              ...(voice ? { id } : {}),
+              id,
+              replyToId: payload.replyToId ?? null,
+              replyTo,
             })
           }
           // Push unless the receiver is looking at this chat. Being in the

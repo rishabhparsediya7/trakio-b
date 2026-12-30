@@ -6,12 +6,14 @@ import { lockDirectLedger } from "../../services/directInvitations"
 import { getRelations } from "../../services/peopleService"
 import media from "../../services/mediaService"
 import { HttpError } from "../../utils/http"
+import { requireMessageInChat } from "./directMessageActions"
 
 export type DirectMessage = {
   receiverId: string
   message: string
   nonce: string
   audio?: string
+  replyToId?: number | null
 }
 
 // A 30-second AAC note at 24 kb/s is about 90 KB. Allow for container
@@ -27,7 +29,7 @@ function decodeAttachment(audio: unknown) {
 
 export async function saveDirectMessage(
   senderId: string,
-  { receiverId, message, nonce, audio }: DirectMessage,
+  { receiverId, message, nonce, audio, replyToId }: DirectMessage,
   voice: boolean
 ) {
   const peer = receiverId.toLowerCase()
@@ -55,11 +57,22 @@ export async function saveDirectMessage(
         .from(userKeys)
         .where(eq(userKeys.userId, senderId))
       if (!key) throw unavailable
+      const replyTo =
+        replyToId != null
+          ? await requireMessageInChat(replyToId, senderId, peer, tx)
+          : null
       const [row] = await tx
         .insert(messages)
-        .values({ senderId, receiverId: peer, message, nonce, voiceKey })
+        .values({
+          senderId,
+          receiverId: peer,
+          message,
+          nonce,
+          voiceKey,
+          replyToId,
+        })
         .returning({ id: messages.id })
-      return { senderPublicKey: key.publicKey, id: row.id }
+      return { senderPublicKey: key.publicKey, id: row.id, replyTo }
     })
   } catch (error) {
     if (voiceKey) await media.discard(voiceKey)
