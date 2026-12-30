@@ -314,9 +314,23 @@ class SplitService {
     return this.details(id, userId)
   }
 
+  async replaceReceipt(id: string, userId: string, key: string, type: string) {
+    // Serialize replacements with edits and deletion. Recheck permissions
+    // after the upload, in case the split changed while R2 was writing.
+    const previous = await db.transaction(async (tx) => {
+      const { bill } = await editable(tx, id, userId)
+      await tx
+        .update(splitExpenses)
+        .set({ receiptKey: key, receiptType: type })
+        .where(eq(splitExpenses.id, id))
+      return bill.receiptKey
+    })
+    if (previous) await MediaService.discard(previous)
+  }
+
   /** A deletion keeps the final snapshot and all independent payments. */
   async remove(id: string, userId: string, expected?: number) {
-    const event = await db.transaction(async (tx) => {
+    const { event, receiptKey } = await db.transaction(async (tx) => {
       const { bill, prior, version } = await editable(tx, id, userId)
       requireVersion(version, expected)
       const saved: History.Event = {
@@ -341,8 +355,9 @@ class SplitService {
       await tx.delete(splitExpenses).where(eq(splitExpenses.id, id))
       if (!bill.groupId)
         await Relationships.requireClosedBalances(tx, involved(prior))
-      return saved
+      return { event: saved, receiptKey: bill.receiptKey }
     })
+    if (receiptKey) await MediaService.discard(receiptKey)
     await this.announce(event, event.snapshot)
   }
 
