@@ -9,6 +9,7 @@ import {pinRegistration, authorizePinChange, savePinRecovery, startPinRecovery, 
 import {getConversations} from "./conversations"
 import { saveRecoveryBackup } from "./recovery"
 import authenticateJWT from "../../middlewares/authenticate"
+import { voiceNoteLink } from "./voiceNote"
 
 const router = Router()
 
@@ -25,6 +26,7 @@ router.post("/pin/save", savePinRecovery)
 router.post("/pin/start", startPinRecovery)
 router.post("/pin/finish", finishPinRecovery)
 router.get("/history", getHistory)
+router.get("/voice-notes/:id", voiceNoteLink)
 router.get("/conversations", getConversations)
 
 export default router

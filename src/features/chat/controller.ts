@@ -112,7 +112,14 @@ export const getHistory = async (req: Request, res: Response) => {
     )
 
     const msgs = await db
-      .select()
+      .select({
+        id: messages.id,
+        senderId: messages.senderId,
+        receiverId: messages.receiverId,
+        message: messages.message,
+        nonce: messages.nonce,
+        sentAt: messages.sentAt,
+      })
       .from(messages)
       .where(whereClause)
       .orderBy(desc(messages.sentAt))
