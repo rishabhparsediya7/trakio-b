@@ -54,6 +54,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1000.0",
     "@aws-sdk/s3-request-presigner": "^3.1000.0",
+    "@serenity-kit/opaque": "0.8.4",
     "bcrypt": "^5.1.1",
     "compromise": "^14.15.0",
     "compromise-numbers": "^1.4.0",
@@ -73,7 +74,8 @@
     "pg": "^8.13.1",
     "pug": "^3.0.3",
     "puppeteer": "^24.16.2",
-    "socket.io": "^4.8.1"
+    "socket.io": "^4.8.1",
+    "tweetnacl": "1.0.3"
   },
   "c8": {
     "all": true,
