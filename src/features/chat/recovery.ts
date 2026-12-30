@@ -21,10 +21,10 @@ export async function saveRecoveryBackup(req: Request, res: Response) {
   try {
     const saved = await db.transaction(async (tx) => {
       const [key] = await tx
-        .select({ publicKey: userKeys.publicKey })
+        .select({ publicKey: userKeys.publicKey, recoveryBackup: userKeys.recoveryBackup })
         .from(userKeys)
         .where(eq(userKeys.userId, req.userId))
-      if (key && key.publicKey !== publicKey) return false
+      if (key && (key.publicKey !== publicKey || (key.recoveryBackup as any)?.version === 3)) return false
       if (key) {
         await tx
           .update(userKeys)

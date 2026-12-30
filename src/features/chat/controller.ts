@@ -77,7 +77,9 @@ export const getUserKeys = async (req: Request, res: Response) => {
       encryptedPrivateKey: result[0].encryptedPrivateKey,
       cipherText: result[0].cipherText,
       iv: result[0].iv,
-      recoveryBackup: result[0].recoveryBackup,
+      recoveryBackup: (result[0].recoveryBackup as any)?.version === 3
+        ? {version: 3}
+        : result[0].recoveryBackup,
     })
   } catch (err) {
     logError("Get user keys failed", err)
