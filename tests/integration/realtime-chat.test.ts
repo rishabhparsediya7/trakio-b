@@ -28,8 +28,11 @@ test("realtime chat gates access and delivers direct and group messages to membe
       app.use("/chat", (await import("../../src/features/chat/router")).default)
     }
   )
-  const { initSocket, getIO, isViewing } = await import("../../src/socket")
+  const { initSocket, getIO, isViewing, emitDirectPin } = await import(
+    "../../src/socket"
+  )
   const { signAccessToken } = await import("../../src/utils/jwt")
+  assert.doesNotThrow(() => emitDirectPin("first", "second", null))
   initSocket(server)
   cleanup.push(() => getIO().close())
   const address = server.address()
@@ -151,6 +154,35 @@ test("realtime chat gates access and delivers direct and group messages to membe
   )
   assert.equal(replyInHistory?.replyToId, directAck.id)
   assert.equal(replyInHistory?.replyTo?.message, payload.message)
+  // A reply target from another conversation must never appear in history.
+  const [otherChatMessage] = await db
+    .insert(schema.messages)
+    .values({
+      senderId: stranger.id,
+      receiverId: a.id,
+      message: "other-chat-cipher",
+      nonce: "other-chat-nonce",
+    })
+    .returning({ id: schema.messages.id })
+  const [crossChatReply] = await db
+    .insert(schema.messages)
+    .values({
+      senderId: a.id,
+      receiverId: b.id,
+      message: "reply-cipher",
+      nonce: "reply-nonce",
+      replyToId: otherChatMessage.id,
+    })
+    .returning({ id: schema.messages.id })
+  const guardedHistory = await b.request<{
+    messages: { id: number; replyToId: number | null; replyTo: unknown }[]
+  }>("GET", "/chat/history?withUser=" + a.id, 200)
+  const guardedReply = guardedHistory.messages.find(
+    (message) => message.id === crossChatReply.id
+  )
+  assert.ok(guardedReply)
+  assert.equal(guardedReply.replyToId, otherChatMessage.id)
+  assert.equal(guardedReply.replyTo, null)
   assert.deepEqual(
     await outsider
       .timeout(3000)
@@ -159,6 +191,8 @@ test("realtime chat gates access and delivers direct and group messages to membe
   )
   const pinPath = "/chat/direct/" + b.id + "/pin"
   const bPinPath = "/chat/direct/" + a.id + "/pin"
+  await a.request("GET", "/chat/direct/invalid/pin", 400)
+  await a.request("PUT", pinPath, 400, { messageId: 0 })
   await stranger.request("PUT", "/chat/direct/" + b.id + "/pin", 403, {
     messageId: directAck.id,
   })
@@ -305,6 +339,7 @@ test("realtime chat gates access and delivers direct and group messages to membe
       const saved = history.messages.find((m) => m.id === ack.id)!
       assert.equal(saved.message, voice.message)
       assert.ok(!("voiceKey" in saved) && !("audio" in saved))
+      const messageCount = await db.$count(schema.messages)
       const path = "/chat/voice-notes/" + ack.id
       await a.request("GET", "/chat/voice-notes/0", 400)
       for (const user of [a, b]) {
@@ -334,7 +369,7 @@ test("realtime chat gates access and delivers direct and group messages to membe
       assert.deepEqual(remove.mock.calls[1].arguments, [
         uploads.mock.calls[2].arguments[0],
       ])
-      assert.equal(await db.$count(schema.messages), history.messages.length)
+      assert.equal(await db.$count(schema.messages), messageCount)
       await db
         .insert(schema.userBlocks)
         .values({ blockerId: b.id, blockedId: a.id })
