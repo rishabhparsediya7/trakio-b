@@ -457,7 +457,10 @@ export const userKeys = pgTable(
     encryptedPrivateKey: text().notNull(),
     recoveryBackup: jsonb("recovery_backup"),
     pinAttempts: integer("pin_attempts").default(0).notNull(),
-    pinWindowStart: timestamp("pin_window_start", {mode: "string", withTimezone: true}),
+    pinWindowStart: timestamp("pin_window_start", {
+      mode: "string",
+      withTimezone: true,
+    }),
     createdAt: timestamp({ mode: "string" }).defaultNow(),
     updatedAt: timestamp({ mode: "string" }).defaultNow(),
   },
@@ -485,6 +488,8 @@ export const splitExpenses = pgTable(
     category: integer(),
     groupId: uuid("group_id"),
     splitType: varchar("split_type", { length: 20 }).default("equal").notNull(),
+    receiptKey: text("receipt_key"),
+    receiptType: text("receipt_type"),
     expenseDate: timestamp("expense_date", {
       withTimezone: true,
       mode: "string",
