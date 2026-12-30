@@ -55,8 +55,14 @@ export async function readPin(a: string, b: string) {
     .select({
       messageId: directChatPins.messageId,
       pinnedAt: directChatPins.pinnedAt,
+      id: messages.id,
+      senderId: messages.senderId,
+      message: messages.message,
+      nonce: messages.nonce,
+      voiceKey: messages.voiceKey,
     })
     .from(directChatPins)
+    .innerJoin(messages, eq(messages.id, directChatPins.messageId))
     .where(
       and(
         eq(directChatPins.firstUserId, firstUserId),
@@ -64,28 +70,17 @@ export async function readPin(a: string, b: string) {
       )
     )
   if (!row) return null
-  const [target] = await db
-    .select({
-      id: messages.id,
-      senderId: messages.senderId,
-      message: messages.message,
-      nonce: messages.nonce,
-      voiceKey: messages.voiceKey,
-    })
-    .from(messages)
-    .where(eq(messages.id, row.messageId))
-  return target
-    ? {
-        ...row,
-        target: {
-          id: target.id,
-          senderId: target.senderId,
-          message: target.message,
-          nonce: target.nonce,
-          isVoice: !!target.voiceKey,
-        },
-      }
-    : null
+  return {
+    messageId: row.messageId,
+    pinnedAt: row.pinnedAt,
+    target: {
+      id: row.id,
+      senderId: row.senderId,
+      message: row.message,
+      nonce: row.nonce,
+      isVoice: !!row.voiceKey,
+    },
+  }
 }
 
 export async function setPin(a: string, b: string, messageId: number) {
