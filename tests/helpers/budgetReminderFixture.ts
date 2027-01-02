@@ -40,6 +40,10 @@ export async function budgetReminderFixture(t: TestContext, initialDate: Date) {
     const result = await user.data<T>(method, path, body, status)
     assert.equal(checks.mock.callCount(), previous + 1)
     await checks.mock.calls[previous].result
+    const { processNextDelivery } = await import(
+      "../../src/notifications/worker"
+    )
+    while (await processNextDelivery()) {}
     return result
   }
   async function add(amount: number, category: number, date: Date) {
