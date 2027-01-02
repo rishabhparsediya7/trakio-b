@@ -2,9 +2,18 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import test from "node:test"
 import nodemailer, { type SendMailOptions } from "nodemailer"
-import { sendGroupInviteEmail, sendSignupEmail } from "../../src/utils/sendMail"
+import {
+  sendDeleteAccountEmail,
+  sendForgotPasswordEmail,
+  sendFriendInviteEmail,
+  sendGroupInviteEmail,
+  sendNotificationEmail,
+  sendReminderEmail,
+  sendSignupEmail,
+  sendSplitInviteEmail,
+} from "../../src/utils/sendMail"
 
-test("development captures mail over SMTP and production uses Gmail", async (t) => {
+test("development captures mail over SMTP and production uses Resend", async (t) => {
   const options: unknown[] = []
   const messages: SendMailOptions[] = []
   t.mock.method(nodemailer, "createTransport", (config: unknown) => {
@@ -20,9 +29,9 @@ test("development captures mail over SMTP and production uses Gmail", async (t) 
   delete process.env.MAIL_TRANSPORT
   delete process.env.SMTP_HOST
   delete process.env.SMTP_PORT
-  process.env.TRANSPORT_EMAIL = "sender@example.invalid"
+  process.env.RESEND_FROM_EMAIL = "Trakio <sender@example.invalid>"
   const mailPassword = randomUUID()
-  process.env.TRANSPORT_PASSWORD = mailPassword
+  process.env.RESEND_API_KEY = mailPassword
   await sendSignupEmail({ email: "recipient@example.invalid", otp: "123456" })
   assert.deepEqual(options[0], {
     host: "127.0.0.1",
@@ -52,22 +61,82 @@ test("development captures mail over SMTP and production uses Gmail", async (t) 
   delete process.env.SMTP_PORT
 
   delete process.env.MAIL_TRANSPORT
+  let status = 200
+  const requests: RequestInit[] = []
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://api.resend.com/emails")
+    requests.push(init)
+    return new Response(JSON.stringify({ id: "test-email" }), { status })
+  })
   await sendGroupInviteEmail(invite)
-  const gmail = {
-    service: "Gmail",
-    auth: { user: "sender@example.invalid", pass: mailPassword },
-  }
-  assert.deepEqual(options[3], gmail)
-  assert.equal(messages[3].from, "Trakio <sender@example.invalid>")
+  const payload = JSON.parse(String(requests[0].body))
+  assert.equal(payload.from, "Trakio <sender@example.invalid>")
+  assert.deepEqual(payload.to, [invite.email])
+  assert.ok(payload.html)
+  assert.ok(payload.text)
+  assert.equal(
+    (requests[0].headers as Record<string, string>).Authorization,
+    `Bearer ${mailPassword}`
+  )
 
-  process.env.MAIL_TRANSPORT = "gmail"
+  process.env.MAIL_TRANSPORT = "resend"
   await sendGroupInviteEmail(invite)
-  assert.deepEqual(options[4], gmail)
+  status = 429
+  await assert.rejects(sendGroupInviteEmail(invite), /HTTP 429/)
 
   process.env.MAIL_TRANSPORT = "invalid"
   await assert.rejects(sendGroupInviteEmail(invite), /MAIL_TRANSPORT/)
-  delete process.env.TRANSPORT_PASSWORD
-  process.env.MAIL_TRANSPORT = "gmail"
-  await assert.rejects(sendGroupInviteEmail(invite), /Gmail requires/)
-  assert.equal(options.length, 5)
+  delete process.env.RESEND_API_KEY
+  process.env.MAIL_TRANSPORT = "resend"
+  await assert.rejects(sendGroupInviteEmail(invite), /Resend requires/)
+  assert.equal(options.length, 3)
+})
+
+test("every email renders escaped HTML and a plain text body", async (t) => {
+  process.env.MAIL_TRANSPORT = "smtp"
+  const sent: SendMailOptions[] = []
+  t.mock.method(nodemailer, "createTransport", () => ({
+    sendMail: async (mail: SendMailOptions) => {
+      sent.push(mail)
+    },
+  }))
+  const email = "recipient@example.invalid"
+  const appUrl = "https://trakio.app/?q=%22x%22"
+  await sendSignupEmail({ email, otp: "123456" })
+  await sendForgotPasswordEmail({ email, otp: "234567" })
+  await sendDeleteAccountEmail({ email, otp: "345678" })
+  await sendGroupInviteEmail({
+    email,
+    inviterName: "<Rishabh>",
+    groupName: "Trip",
+    appUrl,
+  })
+  await sendSplitInviteEmail({
+    email,
+    inviterName: "<Rishabh>",
+    description: "<Lunch>",
+    appUrl,
+  })
+  await sendReminderEmail({
+    email,
+    fromName: "<Rishabh>",
+    amount: "₹50",
+    appUrl,
+  })
+  await sendFriendInviteEmail({ email, inviterName: "<Rishabh>", appUrl })
+  await sendNotificationEmail({
+    email,
+    title: "<Alert>",
+    body: "<Something happened>",
+  })
+  assert.equal(sent.length, 8)
+  for (const mail of sent) {
+    assert.ok(String(mail.html).includes("<html"))
+    assert.ok(String(mail.text).trim())
+    assert.equal(mail.to, email)
+  }
+  assert.match(String(sent[3].html), /&lt;Rishabh&gt;/)
+  assert.doesNotMatch(String(sent[3].html), /<Rishabh>/)
+  assert.match(String(sent[7].html), /&lt;Something happened&gt;/)
+  assert.doesNotMatch(String(sent[7].html), /<Something happened>/)
 })

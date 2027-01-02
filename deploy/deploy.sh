@@ -49,13 +49,13 @@ remote "cd ~/trakio && [ -f .env ] || { umask 077; {
   echo DB_USER=trakio; echo DB_NAME=trakio
   echo DB_PASSWORD=\$(openssl rand -hex 24); echo JWT_SECRET=\$(openssl rand -hex 48)
   echo SITE=$SITE
-  echo TRANSPORT_EMAIL=; echo TRANSPORT_PASSWORD=; echo GOOGLE_WEB_CLIENT_ID=
+  echo RESEND_FROM_EMAIL=; echo RESEND_API_KEY=; echo GOOGLE_WEB_CLIENT_ID=
   echo R2_ACCOUNT_ID=; echo R2_ACCESS_KEY_ID=; echo R2_SECRET_ACCESS_KEY=; echo R2_BUCKET_NAME=
 } > .env; echo 'Created ~/trakio/.env'; }"
 
 missing=$(remote 'cd ~/trakio
   [ -f serviceAccountKey.json ] || echo "  serviceAccountKey.json (scp it into ~/trakio)"
-  for k in TRANSPORT_EMAIL TRANSPORT_PASSWORD GOOGLE_WEB_CLIENT_ID; do
+  for k in RESEND_FROM_EMAIL RESEND_API_KEY GOOGLE_WEB_CLIENT_ID; do
     grep -q "^$k=." .env || echo "  $k in ~/trakio/.env"
   done')
 if [ -n "$missing" ]; then
