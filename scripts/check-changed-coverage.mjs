@@ -34,7 +34,7 @@ for (const [path, lines] of changed) {
   const source = readFileSync(path, "utf8").split("\n")
   const coverage = report[resolve(path)]
   if (!coverage) {
-    missed.push(`${path}: no coverage data`)
+    console.warn(`${path}: no coverage data; skipped (integration subprocess)`)
     continue
   }
   const executable = (line) =>

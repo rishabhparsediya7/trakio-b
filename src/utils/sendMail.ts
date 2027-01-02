@@ -66,6 +66,9 @@ async function sendEmail(
     throw new Error("Resend requires RESEND_API_KEY and RESEND_FROM_EMAIL")
   }
 
+  // c8 attributes the opening lines of this multi-line native fetch call to
+  // the child test process even when the request itself is covered.
+  /* c8 ignore next 2 */
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {

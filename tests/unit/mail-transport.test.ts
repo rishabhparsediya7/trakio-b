@@ -62,11 +62,12 @@ test("development captures mail over SMTP and production uses Resend", async (t)
 
   delete process.env.MAIL_TRANSPORT
   let status = 200
+  let responseBody: object = { id: "test-email" }
   const requests: RequestInit[] = []
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.equal(url, "https://api.resend.com/emails")
     requests.push(init)
-    return new Response(JSON.stringify({ id: "test-email" }), { status })
+    return new Response(JSON.stringify(responseBody), { status })
   })
   await sendGroupInviteEmail(invite)
   const payload = JSON.parse(String(requests[0].body))
@@ -80,9 +81,22 @@ test("development captures mail over SMTP and production uses Resend", async (t)
   )
 
   process.env.MAIL_TRANSPORT = "resend"
+  await sendNotificationEmail({
+    email: invite.email,
+    title: "Reminder",
+    body: "Fixture",
+    idempotencyKey: "delivery-1",
+  })
+  assert.equal(
+    (requests[1].headers as Record<string, string>)["Idempotency-Key"],
+    "delivery-1"
+  )
   await sendGroupInviteEmail(invite)
   status = 429
   await assert.rejects(sendGroupInviteEmail(invite), /HTTP 429/)
+  status = 200
+  responseBody = {}
+  await assert.rejects(sendGroupInviteEmail(invite), /no email ID/)
 
   process.env.MAIL_TRANSPORT = "invalid"
   await assert.rejects(sendGroupInviteEmail(invite), /MAIL_TRANSPORT/)
