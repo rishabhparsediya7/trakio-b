@@ -1,7 +1,7 @@
 import { and, desc, eq, sql } from "drizzle-orm"
 import { db } from "../db"
 import { groupMembers, groupMessages, groups, users } from "../db/schema"
-import { sendPushNotification } from "../firebaseAdmin"
+import { notify } from "../notifications/delivery"
 import { getIO, isViewing } from "../socket"
 import { HttpError } from "../utils/http"
 import { duringMembership, lockGroup } from "./groupHistory"
@@ -91,13 +91,12 @@ class GroupChatService {
     const text = message.length > 120 ? `${message.slice(0, 117)}...` : message
     await Promise.all(
       away.map((id) =>
-        sendPushNotification(
+        notify(
           id,
           group.name,
           `${sender}: ${text}`,
           { groupId },
-          "group_chat",
-          { inbox: false }
+          "group_chat"
         )
       )
     )

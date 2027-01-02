@@ -1,3 +1,4 @@
+import { startDeliveryWorker } from "./notifications/worker"
 import cors from "cors"
 import dotenv from "dotenv"
 import express from "express"
@@ -82,5 +83,6 @@ socketModule.initSocket(httpServer)
 // Start server
 httpServer.listen(PORT, () => {
   console.log(`🚀 Server running at http://localhost:${PORT}`)
+  httpServer.once("close", startDeliveryWorker())
   warmUpModel()
 })

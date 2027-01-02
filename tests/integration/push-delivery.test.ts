@@ -34,9 +34,14 @@ test("push delivery persists the inbox and retires only invalid device registrat
   await other.request("POST", "/friends/request", 200, {
     friendId: recipient.id,
   })
+  const { processNextDelivery } = await import("../../src/notifications/worker")
+  while (await processNextDelivery()) {}
   const sent = delivery.mock.calls[0].arguments[0]
   assert.deepEqual(sent.data, { senderId: other.id, type: "splink_request" })
-  assert.deepEqual(new Set(sent.tokens), new Set(["old", "working"]))
+  assert.deepEqual(
+    new Set(delivery.mock.calls.flatMap((call) => call.arguments[0].tokens)),
+    new Set(["old", "working"])
+  )
   const devices = await db.select().from(schema.deviceTokens)
   assert.deepEqual(
     new Set(devices.map(({ token }) => token)),
@@ -54,7 +59,7 @@ test("push delivery persists the inbox and retires only invalid device registrat
       throw new Error("FCM unavailable")
     }
   )
-  const logged = t.mock.method(console, "error", () => {})
+
   const { default: activity } = await import(
     "../../src/services/activityService"
   )
@@ -69,7 +74,28 @@ test("push delivery persists the inbox and retires only invalid device registrat
       type: "budget",
     },
   })
+  assert.equal(await processNextDelivery(), true)
   assert.equal(failed.mock.callCount(), 1)
-  assert.equal(logged.mock.callCount(), 1)
+  const [pending] = (
+    await db.select().from(schema.notificationDeliveries)
+  ).filter((row) => row.status === "queued")
+  assert.equal(pending.attempts, 1)
+  assert.equal(await processNextDelivery(), false)
+  failed.mock.restore()
+  t.mock.method(firebase.messaging(), "sendEachForMulticast", async () => ({
+    responses: [{ success: true }],
+  }))
+  const { eq } = await import("drizzle-orm")
+  await db
+    .update(schema.notificationDeliveries)
+    .set({ availableAt: new Date(0) })
+    .where(eq(schema.notificationDeliveries.id, pending.id))
+  assert.equal(await processNextDelivery(), true)
+  const [done] = await db
+    .select()
+    .from(schema.notificationDeliveries)
+    .where(eq(schema.notificationDeliveries.id, pending.id))
+  assert.equal(done.status, "accepted")
+  assert.equal(done.attempts, 2)
   assert.equal(await db.$count(schema.notifications), 1)
 })

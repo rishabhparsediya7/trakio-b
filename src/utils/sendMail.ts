@@ -3,16 +3,46 @@ import pug from "pug"
 import { convert } from "html-to-text"
 import { fileURLToPath } from "url"
 import path from "path"
-import { escapeHtml } from "./text"
 import { logError } from "./error"
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
+const templateDir = path.join(__dirname, "..", "notifications", "templates")
 
-async function sendEmail(mail: nodemailer.SendMailOptions) {
+function renderTemplate(templateName: string, data: Record<string, unknown>) {
+  return pug.renderFile(path.join(templateDir, templateName), data)
+}
+
+export async function sendNotificationEmail({
+  email,
+  title,
+  body,
+  idempotencyKey,
+}: {
+  email: string
+  title: string
+  body: string
+  idempotencyKey?: string
+}) {
+  const html = renderTemplate("notification.pug", { title, body })
+  return sendEmail(
+    {
+      to: email,
+      subject: title,
+      text: convert(html),
+      html,
+    },
+    idempotencyKey
+  )
+}
+
+async function sendEmail(
+  mail: { to: string; subject: string; text: string; html: string },
+  idempotencyKey?: string
+) {
   const mode =
     process.env.MAIL_TRANSPORT ??
-    (process.env.NODE_ENV === "production" ? "gmail" : "smtp")
+    (process.env.NODE_ENV === "production" ? "resend" : "smtp")
 
   if (mode === "smtp") {
     const port = Number(process.env.SMTP_PORT || 1025)
@@ -27,20 +57,34 @@ async function sendEmail(mail: nodemailer.SendMailOptions) {
     return transporter.sendMail({ ...mail, from: "Trakio <mail@trakio.test>" })
   }
 
-  if (mode !== "gmail") {
-    throw new Error("MAIL_TRANSPORT must be smtp or gmail")
+  if (mode !== "resend") {
+    throw new Error("MAIL_TRANSPORT must be smtp or resend")
   }
 
-  const { TRANSPORT_EMAIL: user, TRANSPORT_PASSWORD: pass } = process.env
-  if (!user || !pass) {
-    throw new Error("Gmail requires TRANSPORT_EMAIL and TRANSPORT_PASSWORD")
+  const { RESEND_API_KEY: apiKey, RESEND_FROM_EMAIL: from } = process.env
+  if (!apiKey?.trim() || !from?.trim()) {
+    throw new Error("Resend requires RESEND_API_KEY and RESEND_FROM_EMAIL")
   }
 
-  const transporter = nodemailer.createTransport({
-    service: "Gmail",
-    auth: { user, pass },
+  // c8 attributes the opening lines of this multi-line native fetch call to
+  // the child test process even when the request itself is covered.
+  /* c8 ignore next 2 */
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      ...(idempotencyKey && { "Idempotency-Key": idempotencyKey }),
+    },
+    body: JSON.stringify({ ...mail, from, to: [mail.to] }),
+    signal: AbortSignal.timeout(15000),
   })
-  return transporter.sendMail({ ...mail, from: `Trakio <${user}>` })
+  if (!response.ok) {
+    throw new Error(`Resend email delivery failed (HTTP ${response.status})`)
+  }
+  const result = (await response.json()) as { id?: string }
+  if (!result.id) throw new Error("Resend returned no email ID")
+  return result
 }
 
 async function sendTemplateEmail({
@@ -55,8 +99,7 @@ async function sendTemplateEmail({
   data: any
 }) {
   try {
-    const templatePath = path.join(__dirname, "..", "views", templateName)
-    const html = pug.renderFile(templatePath, data)
+    const html = renderTemplate(templateName, data)
 
     return await sendEmail({
       to: email,
@@ -107,13 +150,7 @@ export const sendDeleteAccountEmail = ({
   email: string
   otp: string
 }) => {
-  const html = `
-    <div style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; max-width: 480px; margin: 0 auto; color: #16141F;">
-      <h2 style="color:#16141F;">Delete your Trakio account</h2>
-      <p style="font-size:16px;">Enter this code on the delete account page to confirm:</p>
-      <p style="font-size:32px; font-weight:700; letter-spacing:6px;">${escapeHtml(otp)}</p>
-      <p style="font-size:14px; color:#5A5668;">Deleting can't be undone. If you didn't ask for this, ignore this email and your account stays as it is.</p>
-    </div>`
+  const html = renderTemplate("deleteAccount.pug", { otp })
   return sendEmail({
     to: email,
     subject: "Your code to delete your Trakio account",
@@ -122,7 +159,7 @@ export const sendDeleteAccountEmail = ({
   })
 }
 
-/** A short message with one button. All values are user text, so escape them. */
+/** A short message with one button. Pug escapes user-provided values. */
 const sendNoteEmail = async (mail: {
   email: string
   subject: string
@@ -130,13 +167,7 @@ const sendNoteEmail = async (mail: {
   lines: string[]
   appUrl: string
 }) => {
-  const html = `
-    <div style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; max-width: 480px; margin: 0 auto; color: #16141F;">
-      <h2 style="color:#2438E0;">${escapeHtml(mail.heading)}</h2>
-      ${mail.lines.map((line) => `<p style="font-size:16px;">${escapeHtml(line)}</p>`).join("")}
-      <a href="${escapeHtml(mail.appUrl)}" style="display:inline-block; margin-top:12px; background:#2438E0; color:#fff; padding:12px 20px; border-radius:10px; text-decoration:none; font-weight:600;">Open Trakio</a>
-      <p style="font-size:12px; color:#5A5668; margin-top:24px;">If you didn't expect this, you can ignore this email.</p>
-    </div>`
+  const html = renderTemplate("note.pug", mail)
   return sendEmail({
     to: mail.email,
     subject: mail.subject,

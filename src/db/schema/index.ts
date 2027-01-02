@@ -51,6 +51,13 @@ export const users = pgTable(
     isPremium: boolean().default(false).notNull(),
     // A push at 80% of a limit and when it runs out. Switched in My money.
     budgetReminders: boolean().default(true).notNull(),
+    notificationCategories: jsonb()
+      .$type<import("../../notifications/policy").CategoryPreferences>()
+      .default({})
+      .notNull(),
+    notificationInApp: boolean().default(true).notNull(),
+    notificationPush: boolean().default(true).notNull(),
+    notificationEmail: boolean().default(false).notNull(),
     // True for invited-but-not-registered users (created when someone splits
     // with a person who isn't on the app yet). Claimed on signup.
     isPlaceholder: boolean().default(false).notNull(),
@@ -921,4 +928,54 @@ export const refreshTokens = pgTable(
     }).onDelete("cascade"),
     unique("refreshTokens_tokenHash_key").on(table.tokenHash),
   ]
+)
+export const notificationDeliveries = pgTable(
+  "notificationDeliveries",
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    eventId: uuid().notNull(),
+    event: text().notNull(),
+    channel: text().notNull(),
+    deviceId: uuid(),
+    payload: jsonb().$type<{
+      title: string
+      body: string
+      data: Record<string, string>
+    }>(),
+    status: text().notNull(),
+    reason: text(),
+    attempts: integer().default(0).notNull(),
+    availableAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+    createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("delivery_due_idx").on(table.status, table.availableAt),
+    index("delivery_owner_idx").on(table.userId, table.createdAt),
+  ]
+)
+
+export const reminderCooldowns = pgTable(
+  "reminderCooldowns",
+  {
+    senderId: uuid()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    recipientId: uuid()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sentAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.senderId, table.recipientId] })]
+)
+export const notificationPolicyOverrides = pgTable(
+  "notificationPolicyOverrides",
+  {
+    event: text().notNull(),
+    channel: text().notNull(),
+    enabled: boolean().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.event, table.channel] })]
 )

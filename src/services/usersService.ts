@@ -9,6 +9,7 @@ import {
   expenses,
   friends,
   notifications,
+  notificationDeliveries,
   otpTransactions,
   refreshTokens,
   userBalances,
@@ -115,6 +116,9 @@ class UsersService {
         .where(eq(users.id, userId))
       await tx.delete(refreshTokens).where(eq(refreshTokens.userId, userId))
       await tx.delete(deviceTokens).where(eq(deviceTokens.userId, userId))
+      await tx
+        .delete(notificationDeliveries)
+        .where(eq(notificationDeliveries.userId, userId))
       await tx.delete(notifications).where(eq(notifications.userId, userId))
       await tx.delete(expenses).where(eq(expenses.userId, userId))
       await tx.delete(categoryChoices).where(eq(categoryChoices.userId, userId))

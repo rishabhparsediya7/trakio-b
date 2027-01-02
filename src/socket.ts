@@ -3,7 +3,7 @@ import { Server, Socket } from "socket.io"
 import { db } from "./db"
 import { users, groupMembers } from "./db/schema"
 import { eq } from "drizzle-orm"
-import { sendPushNotification } from "./firebaseAdmin"
+import { notify } from "./notifications/delivery"
 import GroupChatService from "./services/groupChatService"
 import { getRelations } from "./services/peopleService"
 import {
@@ -171,12 +171,14 @@ export function initSocket(server: any) {
                 ? `${senderResult[0].firstName} ${senderResult[0].lastName}`
                 : "Someone"
 
-            sendPushNotification(
+            notify(
               receiverId,
               `${senderName}`,
               "Sent you a message",
               { senderId, type: "chat_message" },
               "chat_message"
+            ).catch((error) =>
+              logError("Chat notification enqueue failed", error)
             )
           }
         } catch (err) {

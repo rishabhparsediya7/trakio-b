@@ -89,7 +89,7 @@ and `uploads/`. An Actions release also writes `compose.override.yml` and
    scp -i ~/.ssh/oracle_trakio serviceAccountKey.json ubuntu@<new ip>:trakio/
    ssh -i ~/.ssh/oracle_trakio ubuntu@<new ip> nano trakio/.env
    ```
-   Fill in `TRANSPORT_EMAIL`, `TRANSPORT_PASSWORD`, `GOOGLE_WEB_CLIENT_ID`
+   Fill in `RESEND_FROM_EMAIL`, `RESEND_API_KEY`, `GOOGLE_WEB_CLIENT_ID`
    and the Cloudflare R2 values for profile photos: `R2_ACCOUNT_ID`,
    `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET_NAME`.
 4. Run the same deploy command again.
