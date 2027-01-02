@@ -74,6 +74,17 @@ Block and unfriend return 409 when either person still has an overall balance or
 
 ## Activity and notifications
 
+`GET /api/notifications/preferences` returns `{ success, data: { in_app, push, email } }`.
+`PATCH /api/notifications/preferences` accepts any nonempty subset of those boolean fields.
+Preferences belong to the signed-in account. Defaults are in-app/push enabled and email disabled.
+Email alerts require a verified address and use Resend in production. Security codes and
+transactional invitations are independent of these preferences. Activity history is retained
+even when new inbox alerts are disabled. Apply migrations through 0023 before deploying the API. The API process polls Postgres for queued email and push jobs. It retries transient provider failures up to five total attempts with exponential backoff. In-app rows and delivery records are created together. A provider acceptance is recorded as accepted.
+
+Profile → Alert categories controls allowed channels per category. Operators listed by account UUID in the comma-separated server environment variable NOTIFICATION_ADMIN_IDS can use Profile → Notification policies to edit event/channel rules and view the latest 100 delivery records. Changes apply to queued jobs on their next attempt. Push and email require destination eligibility.
+
+Under /api/notifications, GET/PATCH /categories reads or changes a category override (category, channel, enabled). GET /policy lists supported channels and current overrides. Operator-only PATCH /policy accepts event, channel, enabled. GET /deliveries returns recent status records for the caller, or all recipients for an operator. Security codes and external invitation/reminder emails continue through the synchronous transactional mail path.
+
 | Method | Path | What it does |
 | --- | --- | --- |
 | GET | `/api/activity` | What happened in your groups and splits. `?groupId`, `?page`. |

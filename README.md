@@ -33,7 +33,7 @@ You need Node 22, Yarn and Docker.
 | `JWT_SECRET` | Signs access and refresh tokens; the server refuses to start without it |
 | `JWT_ACCESS_EXPIRY_SECONDS`, `JWT_REFRESH_EXPIRY_DAYS` | Token lifetimes |
 | `GOOGLE_WEB_CLIENT_ID` | Verifies Google sign-in tokens |
-| `TRANSPORT_EMAIL`, `TRANSPORT_PASSWORD` | Production Gmail sender and credentials. Local Mailpit needs no credentials. |
+| `RESEND_FROM_EMAIL`, `RESEND_API_KEY` | Production Resend sender and credentials. Local Mailpit needs no credentials. |
 | `SMTP_HOST`, `SMTP_PORT` | Optional SMTP address and port. Defaults to `127.0.0.1:1025`. |
 | `OTP_EXPIRATION_MINUTES` | How long an OTP is valid |
 | `APP_INVITE_URL` | Link put in invite emails |
@@ -56,7 +56,7 @@ Push notifications also need `serviceAccountKey.json` (a Firebase service accoun
 
 `docker compose up -d --build app` builds the API from your checkout and runs it with Postgres and Mailpit. Both local startup paths capture email in Mailpit. If you tunnel the API through ngrok, the inbox stays at [http://127.0.0.1:8025](http://127.0.0.1:8025) on your computer. Run `docker compose stop mailpit` to stop the inbox.
 
-The production Compose stack selects Gmail and uses the production sender credentials. For direct API runs, `MAIL_TRANSPORT` can select `smtp` or `gmail`. If unset, the API defaults to Gmail when `NODE_ENV=production` and localhost SMTP otherwise.
+The production Compose stack selects Resend and uses the production sender credentials. For direct API runs, `MAIL_TRANSPORT` can select `smtp` or `resend`. If unset, the API defaults to Resend when `NODE_ENV=production` and localhost SMTP otherwise.
 
 ## Test the backend
 
@@ -95,7 +95,8 @@ src/
                   jwt, access checks, the quick-add text parser
   db/             Drizzle schema and migrations
   templates/      The PDF report's HTML
-  views/          Pug email templates
+  notifications/templates/  Pug email templates
+  views/          Account deletion web page
 scripts/          Demo seed and model downloader
 tests/            Unit tests, integration tests and test fixtures
 docs/             api.md, deploy.md
