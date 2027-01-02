@@ -148,6 +148,27 @@
       "when": 1798645978775,
       "tag": "0020_cold_kingpin",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798880916278,
+      "tag": "0021_friendly_tiger_shark",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798881619124,
+      "tag": "0022_dapper_tana_nile",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798881679362,
+      "tag": "0023_empty_jocasta",
+      "breakpoints": true
     }
   ]
 }
