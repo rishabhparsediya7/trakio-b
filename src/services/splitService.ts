@@ -6,12 +6,13 @@ import {
   ExpenseSnapshot,
   groupDepartures,
   notifications,
+  reminderCooldowns,
   settlements,
   splitExpenseParticipants,
   splitExpenses,
   users,
 } from "../db/schema"
-import { sendPushNotification } from "../firebaseAdmin"
+import { notify, enqueue } from "../notifications/delivery"
 import { logError } from "../utils/error"
 import {
   canViewSplitExpense,
@@ -708,13 +709,27 @@ class SplitService {
     const me = people.get(userId)!.name
     const friend = people.get(friendId)!
     await Relationships.requireAvailable(db, userId, friendId)
-    await sendPushNotification(
-      friendId,
-      "Payment reminder",
-      `You owe ${me} ${formatRupees(owed)}`,
-      { type: "reminder", senderId: userId },
-      "reminder"
-    )
+    await db.transaction(async (tx) => {
+      const reserved = await tx
+        .insert(reminderCooldowns)
+        .values({ senderId: userId, recipientId: friendId })
+        .onConflictDoUpdate({
+          target: [reminderCooldowns.senderId, reminderCooldowns.recipientId],
+          set: { sentAt: sql`now()` },
+          setWhere: sql`${reminderCooldowns.sentAt} <= now() - interval '24 hours'`,
+        })
+        .returning({ at: reminderCooldowns.sentAt })
+      if (!reserved.length)
+        throw new HttpError(429, "You already reminded them today")
+      await enqueue(
+        tx,
+        friendId,
+        "Payment reminder",
+        `You owe ${me} ${formatRupees(owed)}`,
+        { type: "reminder", senderId: userId },
+        "reminder"
+      )
+    })
     // People who haven't joined yet have no phone to ping.
     if (friend.isPlaceholder && friend.email) {
       await sendReminderEmail({
@@ -886,13 +901,12 @@ class SplitService {
               (await Relationships.hasBlock(db, performedBy, id)))
           )
             return
-          return sendPushNotification(
+          return notify(
             id,
             title,
             body,
             { type, splitExpenseId: expenseId },
-            type,
-            { inbox: false }
+            type
           )
         }
       )
@@ -979,7 +993,7 @@ class SplitService {
       0
     )
     const me = nameOf(userId)
-    await sendPushNotification(
+    await notify(
       friendId,
       what === "created" ? "Settled up" : "Payment removed",
       what === "deleted"
@@ -990,8 +1004,7 @@ class SplitService {
             ? `${me} recorded your payment of ${formatRupees(total)}`
             : `You and ${me} are even`,
       { type: "settlement", friendId: userId },
-      "settlement",
-      { inbox: false }
+      "settlement"
     )
   }
 
