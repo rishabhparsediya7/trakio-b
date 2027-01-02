@@ -2,7 +2,7 @@ import { and, desc, eq, isNull, or, sql } from "drizzle-orm"
 import { db } from "../db"
 import { friends, userBlocks, users } from "../db/schema"
 import * as Relationships from "./relationshipService"
-import { sendPushNotification } from "../firebaseAdmin"
+import { notify } from "../notifications/delivery"
 import { getIO, onlineUsers, notifyRelationshipChange } from "../socket"
 import { HttpError } from "../utils/http"
 import {
@@ -254,7 +254,7 @@ class FriendService {
     }
     if (relation === "sent") return "sent"
     emit(friendId, "splink_request", { fromId: userId, fromName: name })
-    await sendPushNotification(
+    await notify(
       friendId,
       "New friend request",
       `${name} wants to be friends on Trakio`,
@@ -383,7 +383,7 @@ class FriendService {
     // "Not now" stays quiet: nobody gets told they were turned down.
     if (action === "reject") return
     const name = await getName(userId)
-    await sendPushNotification(
+    await notify(
       friendId,
       "Friend request accepted",
       `You and ${name} are friends now`,

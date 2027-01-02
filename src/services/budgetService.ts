@@ -7,7 +7,7 @@ import {
   userFinancialSummary,
   users,
 } from "../db/schema"
-import { sendPushNotification } from "../firebaseAdmin"
+import { notify } from "../notifications/delivery"
 import { HttpError } from "../utils/http"
 import { formatRupees, toPaise } from "../utils/money"
 import { logError } from "../utils/error"
@@ -293,13 +293,12 @@ class BudgetService {
         ? `${rupees(left)} left ${restOfMonth()}.`
         : (cause ?? `You planned ${rupees(limit)} for ${now().format("MMMM")}.`)
     // Only a push: budgets stay in My money, out of the shared activity list.
-    await sendPushNotification(
+    await notify(
       userId,
       title,
       body,
       categoryId ? { categoryId: String(categoryId) } : {},
-      "budget",
-      { inbox: false }
+      "budget"
     )
   }
 }

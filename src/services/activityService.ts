@@ -1,7 +1,7 @@
 import { and, desc, eq, gt, ne, or, sql } from "drizzle-orm"
 import { db } from "../db"
 import { activityLogs, groupMembers, users } from "../db/schema"
-import { sendPushNotification } from "../firebaseAdmin"
+import { notify } from "../notifications/delivery"
 import { duringMembership } from "./groupHistory"
 import { visibleDirectEntry } from "./directInvitations"
 import { getPeople } from "./peopleService"
@@ -73,9 +73,7 @@ class ActivityService {
     const recipients = new Set(push.to.filter((id) => id !== entry.userId))
     await Promise.all(
       [...recipients].map((id) =>
-        sendPushNotification(id, push.title, push.body, push.data, push.type, {
-          inbox: false,
-        })
+        notify(id, push.title, push.body, push.data, push.type)
       )
     )
   }
